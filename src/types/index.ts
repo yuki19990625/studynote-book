@@ -117,6 +117,49 @@ export interface HandwritingToolState {
   palmRejection: boolean;
 }
 
+/** メイン画面のビュー種別 */
+export type ActiveAppView =
+  | 'note'
+  | 'today_review'
+  | 'weak_sheet'
+  | 'quiz'
+  | 'audio_player';
+
+/** 忘却曲線（間隔反復）の評価グレード */
+export type ReviewGrade = 'easy' | 'normal' | 'hard';
+
+/** 演習・復習・音声読み上げ用に抽出された統一問題アイテム */
+export interface StudyQuestionItem {
+  itemId: string;
+  noteId: string;
+  noteTitle: string;
+  subjectId: string;
+  subjectName: string;
+  subjectColor: string;
+  blockId: string;
+  kind: 'inline' | 'toggle_qa' | 'table_cell' | 'media_mask';
+  maskColor: MaskColor;
+  /** 画面表示用の問題文（インライン穴埋めは前後文脈付き） */
+  promptText: string;
+  /** インライン穴埋め用の前文脈・後文脈 */
+  contextBefore?: string;
+  contextAfter?: string;
+  /** 正解テキスト */
+  answerText: string;
+  /** 補足・解説全文（トグルQ&Aや表の周辺情報） */
+  detailText?: string;
+  /** 音声読み上げ用の自然な問題文 */
+  ttsQuestion: string;
+  /** 音声読み上げ用の自然な答え文 */
+  ttsAnswer: string;
+  /** 画像マスク問題用の画像とマスク情報 */
+  mediaPreview?: {
+    dataUrl: string;
+    targetMask: MediaMask;
+    allMasks: MediaMask[];
+  };
+}
+
 /** 目次（アウトライン）項目 */
 export interface OutlineHeading {
   id: string;

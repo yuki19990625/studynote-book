@@ -354,8 +354,8 @@ export function ensureDemoSeedData(): Promise<void> {
         subjectId: noteMeiji.subjectId,
         mastery: 'weak',
         intervalDays: 1,
-        nextReviewAt: now + 1 * dayMs,
-        lastReviewedAt: now - 400,
+        nextReviewAt: now - 2 * 60 * 60 * 1000, // 初回から「今日の復習」で出題される期限到来データ
+        lastReviewedAt: now - dayMs,
       },
       {
         itemId: buildReviewItemId(noteMeiji.id, 'blk_meiji_qa1', 'qa'),
@@ -363,8 +363,8 @@ export function ensureDemoSeedData(): Promise<void> {
         subjectId: noteMeiji.subjectId,
         mastery: 'weak',
         intervalDays: 1,
-        nextReviewAt: now + 1 * dayMs,
-        lastReviewedAt: now - 300,
+        nextReviewAt: now - 60 * 60 * 1000, // 期限到来データ
+        lastReviewedAt: now - dayMs,
       },
       {
         itemId: buildReviewItemId(noteMeiji.id, 'blk_meiji_table1', 'cell:c_r1_1'),

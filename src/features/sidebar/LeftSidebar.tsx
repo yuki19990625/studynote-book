@@ -1,4 +1,5 @@
 import {
+  BellRing,
   BookOpen,
   CalendarClock,
   ChevronDown,
@@ -6,15 +7,18 @@ import {
   Copy,
   FilePlus2,
   FileText,
+  Flame,
   FolderPlus,
+  Headphones,
   Pencil,
   Search,
   Tag,
   Trash2,
   X,
+  Zap,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
-import type { Note, Subject } from '../../types';
+import type { ActiveAppView, Note, Subject } from '../../types';
 import { searchNoteMatch } from '../../utils/markdownParser';
 import { SUBJECT_PRESET_COLORS } from '../../utils/maskStyles';
 
@@ -22,6 +26,10 @@ interface LeftSidebarProps {
   subjects: Subject[];
   notes: Note[];
   selectedNoteId: string | null;
+  activeView: ActiveAppView;
+  dueReviewCount: number;
+  weakTotalCount: number;
+  onChangeView: (view: ActiveAppView) => void;
   onSelectNote: (noteId: string) => void;
   onCreateSubject: (data: {
     name: string;
@@ -65,6 +73,10 @@ export function LeftSidebar({
   subjects,
   notes,
   selectedNoteId,
+  activeView,
+  dueReviewCount,
+  weakTotalCount,
+  onChangeView,
   onSelectNote,
   onCreateSubject,
   onUpdateSubject,
@@ -193,6 +205,92 @@ export function LeftSidebar({
             <X className="w-5 h-5" />
           </button>
         )}
+      </div>
+
+      {/* 演習・復習ビュー切替メニュー */}
+      <div className="px-3 py-2.5 border-b border-slate-800 space-y-1">
+        <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-1 mb-1">
+          演習・弱点攻略メニュー
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            onChangeView('today_review');
+            onCloseMobileDrawer?.();
+          }}
+          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            activeView === 'today_review'
+              ? 'bg-indigo-600 text-white'
+              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2">
+            <BellRing className="w-3.5 h-3.5 text-indigo-400" />
+            <span>今日の復習</span>
+          </span>
+          {dueReviewCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-extrabold bg-rose-500 text-white">
+              {dueReviewCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onChangeView('weak_sheet');
+            onCloseMobileDrawer?.();
+          }}
+          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            activeView === 'weak_sheet'
+              ? 'bg-rose-600 text-white'
+              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2">
+            <Flame className="w-3.5 h-3.5 text-rose-400" />
+            <span>弱点まとめ（✕・△）</span>
+          </span>
+          {weakTotalCount > 0 && (
+            <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-slate-800 text-rose-300 border border-rose-500/30">
+              {weakTotalCount}
+            </span>
+          )}
+        </button>
+
+        <div className="grid grid-cols-2 gap-1 pt-0.5">
+          <button
+            type="button"
+            onClick={() => {
+              onChangeView('quiz');
+              onCloseMobileDrawer?.();
+            }}
+            className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              activeView === 'quiz'
+                ? 'bg-amber-500 text-slate-950 font-bold'
+                : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Zap className="w-3.5 h-3.5 text-amber-400" />
+            <span>小テスト</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              onChangeView('audio_player');
+              onCloseMobileDrawer?.();
+            }}
+            className={`flex items-center justify-center gap-1.5 px-2 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+              activeView === 'audio_player'
+                ? 'bg-violet-600 text-white font-bold'
+                : 'bg-slate-800/70 text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            <Headphones className="w-3.5 h-3.5 text-violet-400" />
+            <span>聞き流し</span>
+          </button>
+        </div>
       </div>
 
       {/* 全文検索 ＆ タグ絞り込み */}
@@ -535,7 +633,7 @@ export function LeftSidebar({
                               <div key={note.id} className="space-y-1">
                                 <div
                                   className={`group flex items-center justify-between gap-1 rounded-lg px-2.5 py-2 transition-colors ${
-                                    isSelected
+                                    activeView === 'note' && isSelected
                                       ? 'bg-indigo-600 text-white shadow-xs'
                                       : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                                   }`}

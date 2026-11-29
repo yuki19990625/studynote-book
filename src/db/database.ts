@@ -4,6 +4,7 @@ import type {
   MasteryLevel,
   Note,
   QuestionMemo,
+  ReviewGrade,
   ReviewItemState,
   Subject,
   TimerLapRecord,
@@ -116,8 +117,77 @@ export async function saveNoteToDb(note: Note): Promise<void> {
   await syncNoteQuestionMemos(note);
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /**
- * 暗記アイテムの理解度（○・△・✕）を更新・記録する
+ * 次回の復習間隔（日数）をプレビュー計算する（連続正解で 1.5〜2倍に伸長）
+ */
+export function computeNextIntervalDays(
+  existing: ReviewItemState | undefined,
+  grade: ReviewGrade,
+): number {
+  const prevDays = existing?.intervalDays ?? 0;
+  const wasCorrectStreak =
+    existing &&
+    (existing.mastery === 'mastered' || existing.mastery === 'fuzzy') &&
+    prevDays > 0;
+
+  if (grade === 'easy') {
+    // 余裕（初回 +7日、連続正解時は約1.8倍〜2倍へ伸長）
+    if (existing?.mastery === 'mastered' && prevDays >= 7) {
+      return Math.min(180, Math.round(prevDays * 1.8));
+    }
+    if (wasCorrectStreak && prevDays >= 4) {
+      return Math.min(180, Math.max(7, Math.round(prevDays * 1.8)));
+    }
+    return 7;
+  }
+
+  if (grade === 'normal') {
+    // 普通（初回 +3日、連続正解時は1.5倍へ伸長）
+    if (wasCorrectStreak && prevDays >= 3) {
+      return Math.min(90, Math.max(4, Math.round(prevDays * 1.5)));
+    }
+    return 3;
+  }
+
+  // 苦手（+1日）
+  return 1;
+}
+
+/**
+ * 間隔反復グレード（余裕/普通/苦手）で復習状態を記録し、nextReviewAt を更新する
+ */
+export async function recordSpacedRepetitionReview(params: {
+  itemId: string;
+  noteId: string;
+  subjectId: string;
+  grade: ReviewGrade;
+}): Promise<ReviewItemState> {
+  const { itemId, noteId, subjectId, grade } = params;
+  const existing = await db.reviewItems.get(itemId);
+  const now = Date.now();
+
+  const intervalDays = computeNextIntervalDays(existing, grade);
+  const mastery: MasteryLevel =
+    grade === 'easy' ? 'mastered' : grade === 'normal' ? 'fuzzy' : 'weak';
+
+  const nextState: ReviewItemState = {
+    itemId,
+    noteId,
+    subjectId,
+    mastery,
+    intervalDays,
+    nextReviewAt: now + intervalDays * DAY_MS,
+    lastReviewedAt: now,
+  };
+
+  await db.reviewItems.put(nextState);
+  return nextState;
+}
+
+/**
+ * 暗記アイテムの理解度（○・△・✕ / unrated）を更新・記録する
  */
 export async function upsertReviewMastery(params: {
   itemId: string;
@@ -126,32 +196,52 @@ export async function upsertReviewMastery(params: {
   mastery: MasteryLevel;
 }): Promise<void> {
   const { itemId, noteId, subjectId, mastery } = params;
-  const existing = await db.reviewItems.get(itemId);
-  const now = Date.now();
-  const dayMs = 24 * 60 * 60 * 1000;
 
-  let intervalDays = existing?.intervalDays ?? 0;
-  if (mastery === 'mastered') {
-    intervalDays = intervalDays > 0 ? Math.min(30, Math.round(intervalDays * 1.8)) : 7;
-  } else if (mastery === 'fuzzy') {
-    intervalDays = 3;
-  } else if (mastery === 'weak') {
-    intervalDays = 1;
-  } else {
-    intervalDays = 0;
+  if (mastery === 'unrated') {
+    await db.reviewItems.delete(itemId);
+    return;
   }
 
-  const nextState: ReviewItemState = {
+  const grade: ReviewGrade =
+    mastery === 'mastered'
+      ? 'easy'
+      : mastery === 'fuzzy'
+        ? 'normal'
+        : 'hard';
+
+  await recordSpacedRepetitionReview({
     itemId,
     noteId,
     subjectId,
-    mastery,
-    intervalDays,
-    nextReviewAt: now + intervalDays * dayMs,
-    lastReviewedAt: now,
-  };
+    grade,
+  });
+}
 
-  await db.reviewItems.put(nextState);
+/**
+ * 初回体験用：既存のデモデータに「今日が復習期限（nextReviewAt <= now）」のサンプルを最低2件用意する
+ */
+export async function ensureDemoDueReviewsOnce(): Promise<void> {
+  const flagKey = 'studynote_phase3_due_seeded_v1';
+  if (localStorage.getItem(flagKey) === 'true') return;
+
+  const all = await db.reviewItems.toArray();
+  const now = Date.now();
+  const hasDue = all.some(
+    (r) => r.mastery !== 'unrated' && r.nextReviewAt <= now,
+  );
+
+  if (!hasDue && all.length > 0) {
+    const targets = all
+      .filter((r) => r.mastery === 'weak' || r.mastery === 'fuzzy')
+      .slice(0, 3);
+    for (let i = 0; i < targets.length; i++) {
+      await db.reviewItems.update(targets[i].itemId, {
+        nextReviewAt: now - (i + 1) * 60_000,
+      });
+    }
+  }
+
+  localStorage.setItem(flagKey, 'true');
 }
 
 /**

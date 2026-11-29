@@ -142,7 +142,7 @@ export function ToggleQABlockItem({
           <div className="flex items-center gap-2 shrink-0 pt-0.5">
             <MasteryButtons
               mastery={mastery}
-              size="sm"
+              showIntervalLabel={true}
               onChange={(next) => {
                 onFocusItem(qaItemId);
                 onRateMastery(qaItemId, next);

@@ -11,6 +11,7 @@ import type {
   ColorFilterMode,
   MasteryLevel,
   MemorizeItemDescriptor,
+  ReviewItemState,
 } from '../../types';
 
 interface BulkControlBarProps {
@@ -26,6 +27,7 @@ interface BulkControlBarProps {
   focusedItem: MemorizeItemDescriptor | null;
   focusedIndex: number;
   focusedMastery: MasteryLevel;
+  focusedReviewState?: ReviewItemState;
   onStepFocus: (delta: -1 | 1) => void;
   onToggleFocusedReveal: () => void;
   onRateFocused: (next: MasteryLevel) => void;
@@ -66,6 +68,7 @@ export function BulkControlBar({
   focusedItem,
   focusedIndex,
   focusedMastery,
+  focusedReviewState,
   onStepFocus,
   onToggleFocusedReveal,
   onRateFocused,
@@ -203,7 +206,8 @@ export function BulkControlBar({
                 </button>
                 <MasteryButtons
                   mastery={focusedMastery}
-                  size="xs"
+                  reviewState={focusedReviewState}
+                  showIntervalLabel={true}
                   onChange={onRateFocused}
                 />
               </>
