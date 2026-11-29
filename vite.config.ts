@@ -15,7 +15,7 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeManifestIcons: false,
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,mjs,wasm}'],
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,mjs,wasm,bcmap,pfb,ttf}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
         navigateFallback: 'index.html',
       },
