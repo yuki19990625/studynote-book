@@ -1,4 +1,4 @@
-import { Trash2 } from 'lucide-react';
+import { GripHorizontal, Minus, Plus, Trash2 } from 'lucide-react';
 import {
   Fragment,
   useCallback,
@@ -22,11 +22,10 @@ import {
   type StrokePoint,
   type TapeColor,
   type TapePrintMode,
+  type TextBoxItem,
+  type TextInputMode,
 } from '../../types';
-import {
-  legacyTextBoxesToHtml,
-  sanitizeDocHtml,
-} from '../../utils/docHtmlHelper';
+import { sanitizeDocHtml } from '../../utils/docHtmlHelper';
 
 export const TAPE_PALETTE: Record<
   TapeColor,
@@ -69,6 +68,13 @@ export const TEXT_COLOR_PRESETS = [
   { value: '#0f172a', label: '黒' },
   { value: '#dc2626', label: '赤' },
   { value: '#2563eb', label: '青' },
+] as const;
+
+export const TEXT_BOX_COLOR_PRESETS = [
+  { value: '#0f172a', label: '黒' },
+  { value: '#dc2626', label: '赤' },
+  { value: '#2563eb', label: '青' },
+  { value: '#059669', label: '緑' },
 ] as const;
 
 /**
@@ -283,6 +289,11 @@ export interface PageSheetCanvasProps {
   highlighterColor: string;
   highlighterWidth: number;
   tapeColor: TapeColor;
+  textInputMode: TextInputMode;
+  textBoxDefaultColor: string;
+  textBoxDefaultSize: number;
+  requestedFocusTextBoxId?: string | null;
+  onClearRequestedFocusTextBox?: () => void;
   fingerScrollOnly: boolean;
   printMode?: TapePrintMode | null;
   onFocusPage?: (pageId: string) => void;
@@ -329,6 +340,19 @@ type TapeDragState =
       hasMoved: boolean;
     };
 
+type TextDragState = {
+  kind: 'move' | 'resize_w';
+  pointerId: number;
+  textId: string;
+  startX: number;
+  startY: number;
+  origX: number;
+  origY: number;
+  origW: number;
+  initialSnapshot: TextBoxItem[];
+  hasMoved: boolean;
+};
+
 export function clampPct(n: number): number {
   return Number(Math.max(0, Math.min(100, n)).toFixed(2));
 }
@@ -363,6 +387,339 @@ function calcContainBoxStyle(aspectRatio?: number): React.CSSProperties | null {
   };
 }
 
+interface FloatingTextBoxItemProps {
+  textBox: TextBoxItem;
+  isBoxEditable: boolean;
+  isSelected: boolean;
+  shouldAutoFocus: boolean;
+  isDraggingThisBox: boolean;
+  onAutoFocused: () => void;
+  onSelect: () => void;
+  onCommitText: (textBoxId: string, nextText: string) => void;
+  onDelete: (textBoxId: string) => void;
+  onChangeFontSize: (textBoxId: string, delta: number) => void;
+  onChangeColor: (textBoxId: string, color: string) => void;
+  onStartMove: (
+    e: ReactPointerEvent<HTMLButtonElement>,
+    tb: TextBoxItem,
+  ) => void;
+  onStartResizeWidth: (
+    e: ReactPointerEvent<HTMLDivElement>,
+    tb: TextBoxItem,
+  ) => void;
+}
+
+function FloatingTextBoxItem({
+  textBox,
+  isBoxEditable,
+  isSelected,
+  shouldAutoFocus,
+  isDraggingThisBox,
+  onAutoFocused,
+  onSelect,
+  onCommitText,
+  onDelete,
+  onChangeFontSize,
+  onChangeColor,
+  onStartMove,
+  onStartResizeWidth,
+}: FloatingTextBoxItemProps) {
+  const boxEditorRef = useRef<HTMLDivElement | null>(null);
+  const lastCommittedTextRef = useRef<string>('');
+  const isComposingRef = useRef<boolean>(false);
+  const saveTimerRef = useRef<number | null>(null);
+  const boxIdRef = useRef<string | null>(null);
+
+  const syncBoxEmpty = (el: HTMLDivElement) => {
+    const plain = (el.innerText ?? '').replace(/\u200b/g, '').trim();
+    el.setAttribute('data-empty', plain.length === 0 ? 'true' : 'false');
+  };
+
+  const flushBoxText = useCallback(
+    (deleteIfEmpty: boolean) => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const el = boxEditorRef.current;
+      if (!el) return;
+      syncBoxEmpty(el);
+      const raw = (el.innerText ?? '').replace(/\u200b/g, '');
+      const cleaned = raw.replace(/\r\n/g, '\n');
+
+      if (deleteIfEmpty && cleaned.trim() === '' && !isDraggingThisBox) {
+        onDelete(textBox.id);
+        return;
+      }
+
+      if (cleaned !== lastCommittedTextRef.current) {
+        lastCommittedTextRef.current = cleaned;
+        onCommitText(textBox.id, cleaned);
+      }
+    },
+    [textBox.id, isDraggingThisBox, onCommitText, onDelete],
+  );
+
+  // 初回マウント・ボックス切替・リロード後復元・Undo/Redo時のDOM同期（入力中カーソル位置を維持）
+  useLayoutEffect(() => {
+    const el = boxEditorRef.current;
+    if (!el) return;
+
+    const idChanged = boxIdRef.current !== textBox.id;
+    if (idChanged) {
+      boxIdRef.current = textBox.id;
+      el.innerText = textBox.text;
+      lastCommittedTextRef.current = textBox.text;
+      syncBoxEmpty(el);
+      return;
+    }
+
+    if (isComposingRef.current || saveTimerRef.current !== null) {
+      return;
+    }
+
+    if (
+      textBox.text !== lastCommittedTextRef.current ||
+      (el.innerText === '' && textBox.text !== '')
+    ) {
+      el.innerText = textBox.text;
+      lastCommittedTextRef.current = textBox.text;
+      syncBoxEmpty(el);
+    } else {
+      syncBoxEmpty(el);
+    }
+  }, [textBox.id, textBox.text]);
+
+  // ツール切替・アンマウント時に未保存テキストを確定
+  useEffect(() => {
+    if (!isBoxEditable) {
+      flushBoxText(false);
+      if (
+        boxEditorRef.current &&
+        document.activeElement === boxEditorRef.current
+      ) {
+        boxEditorRef.current.blur();
+      }
+    }
+  }, [isBoxEditable, flushBoxText]);
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushBoxText(false);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [flushBoxText]);
+
+  // 新規配置・ボタン挿入時の自動フォーカス
+  useEffect(() => {
+    if (!shouldAutoFocus || !isBoxEditable) return;
+    const el = boxEditorRef.current;
+    if (!el) return;
+    const raf = window.requestAnimationFrame(() => {
+      el.focus({ preventScroll: true });
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        range.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      onAutoFocused();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [shouldAutoFocus, isBoxEditable, onAutoFocused]);
+
+  const scheduleBoxSave = () => {
+    const el = boxEditorRef.current;
+    if (!el) return;
+    syncBoxEmpty(el);
+    if (isComposingRef.current) return;
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      flushBoxText(false);
+    }, 220);
+  };
+
+  const handlePaste = (e: ReactClipboardEvent<HTMLDivElement>) => {
+    if (!isBoxEditable) return;
+    e.preventDefault();
+    const plain = e.clipboardData.getData('text/plain');
+    if (plain) {
+      document.execCommand('insertText', false, plain);
+      scheduleBoxSave();
+    }
+  };
+
+  const fontSizeCqw = Number(
+    ((textBox.fontSize / PAGE_BASE_WIDTH) * 100).toFixed(3),
+  );
+
+  return (
+    <div
+      style={{
+        left: `${textBox.x}%`,
+        top: `${textBox.y}%`,
+        width: `${textBox.width}%`,
+      }}
+      onPointerDown={(e) => {
+        if (!isBoxEditable) return;
+        e.stopPropagation();
+        onSelect();
+      }}
+      className={`absolute ${
+        isBoxEditable ? 'pointer-events-auto' : 'pointer-events-none'
+      } ${isSelected ? 'z-30' : 'z-10'}`}
+    >
+      {/* 選択時のミニコントロールバー（position: absolute でフロー外配置し、文字位置が1pxも動かない） */}
+      {isBoxEditable && isSelected && (
+        <div
+          onPointerDown={(e) => e.stopPropagation()}
+          className={`absolute left-0 ${
+            textBox.y > 10 ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+          } inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900 text-white shadow-lg text-xs select-none z-40 whitespace-nowrap no-print`}
+        >
+          <button
+            type="button"
+            title="ドラッグしてテキストを移動"
+            onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              flushBoxText(false);
+              onStartMove(e, textBox);
+            }}
+            className="p-1 rounded hover:bg-slate-700 cursor-move text-slate-300 hover:text-white"
+          >
+            <GripHorizontal className="w-4 h-4" />
+          </button>
+
+          <button
+            type="button"
+            title="文字を小さく"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onChangeFontSize(textBox.id, -3)}
+            className="p-1 rounded hover:bg-slate-700 cursor-pointer"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <span className="font-mono text-[11px] px-0.5 tabular-nums">
+            {textBox.fontSize}
+          </span>
+          <button
+            type="button"
+            title="文字を大きく"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onChangeFontSize(textBox.id, 3)}
+            className="p-1 rounded hover:bg-slate-700 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+
+          <span className="w-px h-4 bg-slate-700 mx-0.5" />
+
+          {TEXT_BOX_COLOR_PRESETS.map((c) => (
+            <button
+              key={c.value}
+              type="button"
+              title={`文字色: ${c.label}`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onChangeColor(textBox.id, c.value)}
+              style={{ backgroundColor: c.value }}
+              className={`w-4 h-4 rounded-full border border-white/40 cursor-pointer ${
+                textBox.color === c.value ? 'ring-2 ring-sky-400 scale-110' : ''
+              }`}
+            />
+          ))}
+
+          <span className="w-px h-4 bg-slate-700 mx-0.5" />
+
+          <button
+            type="button"
+            title="テキストを削除"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => onDelete(textBox.id)}
+            className="p-1 rounded text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* 編集時と閲覧(暗記)時で同一DOM・同一CSS・cqw比例 */}
+      <div
+        ref={boxEditorRef}
+        role="textbox"
+        aria-multiline="true"
+        aria-label="自由配置テキスト"
+        contentEditable={isBoxEditable}
+        suppressContentEditableWarning
+        spellCheck={false}
+        data-empty={textBox.text.trim().length === 0 ? 'true' : 'false'}
+        data-placeholder="テキストを入力…"
+        onFocus={() => {
+          try {
+            document.execCommand('defaultParagraphSeparator', false, 'div');
+          } catch {
+            // ignore
+          }
+          onSelect();
+        }}
+        onBlur={() => flushBoxText(true)}
+        onInput={scheduleBoxSave}
+        onCompositionStart={() => {
+          isComposingRef.current = true;
+        }}
+        onCompositionEnd={() => {
+          isComposingRef.current = false;
+          scheduleBoxSave();
+        }}
+        onPaste={handlePaste}
+        style={{
+          fontSize: `${fontSizeCqw}cqw`,
+          color: textBox.color,
+          pointerEvents: isBoxEditable ? 'auto' : 'none',
+          userSelect: isBoxEditable ? 'text' : 'none',
+          WebkitUserSelect: isBoxEditable ? 'text' : 'none',
+        }}
+        className={`floating-textbox-content rounded-md ${
+          isBoxEditable && isSelected
+            ? 'ring-2 ring-sky-500 bg-white/80'
+            : isBoxEditable
+              ? 'ring-1 ring-slate-300/80 hover:ring-sky-400 bg-white/65'
+              : ''
+        }`}
+      />
+
+      {/* 右端の幅リサイズハンドル（フロー外配置・ズレゼロ） */}
+      {isBoxEditable && isSelected && (
+        <div
+          title="ドラッグして横幅を調整"
+          onMouseDown={(e) => e.preventDefault()}
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            flushBoxText(false);
+            onStartResizeWidth(e, textBox);
+          }}
+          className="absolute -right-2 top-1/2 -translate-y-1/2 w-3.5 h-8 rounded-full bg-sky-500 border-2 border-white shadow cursor-ew-resize no-print"
+        />
+      )}
+    </div>
+  );
+}
+
 export function PageSheetCanvas({
   page,
   pageNumber,
@@ -372,6 +729,11 @@ export function PageSheetCanvas({
   highlighterColor,
   highlighterWidth,
   tapeColor,
+  textInputMode,
+  textBoxDefaultColor,
+  textBoxDefaultSize,
+  requestedFocusTextBoxId,
+  onClearRequestedFocusTextBox,
   fingerScrollOnly,
   printMode,
   onFocusPage,
@@ -394,14 +756,29 @@ export function PageSheetCanvas({
   } | null>(null);
   const [isPointerCapturingInk, setIsPointerCapturingInk] = useState(false);
 
-  // テープドラッグ中のローカルプレビュー配列
+  // テープ＆自由配置テキストボックスのローカル状態
   const [liveTapes, setLiveTapes] = useState<MaskingTape[] | null>(null);
   const [tapeDrag, setTapeDrag] = useState<TapeDragState | null>(null);
   const [selectedTapeId, setSelectedTapeId] = useState<string | null>(null);
 
-  const effectiveTapes = liveTapes ?? page.tapes;
+  const [liveTextBoxes, setLiveTextBoxes] = useState<TextBoxItem[] | null>(
+    null,
+  );
+  const [textDrag, setTextDrag] = useState<TextDragState | null>(null);
+  const [selectedTextBoxId, setSelectedTextBoxId] = useState<string | null>(
+    null,
+  );
+  const [autoFocusTextBoxId, setAutoFocusTextBoxId] = useState<string | null>(
+    null,
+  );
 
-  const isTextEditable = activeTool === 'text' && !printMode;
+  const effectiveTapes = liveTapes ?? page.tapes;
+  const effectiveTextBoxes = liveTextBoxes ?? page.textBoxes;
+
+  const isDocTextEditable =
+    activeTool === 'text' && textInputMode === 'doc' && !printMode;
+  const isBoxTextEditable =
+    activeTool === 'text' && textInputMode === 'box' && !printMode;
   const isPdfTextSelectable =
     activeTool === 'view' &&
     !printMode &&
@@ -415,13 +792,10 @@ export function PageSheetCanvas({
     activeTool === 'highlighter' ||
     activeTool === 'eraser';
 
-  // Word風ドキュメントHTMLの解決（旧textBoxesデータがある場合は自動変換）
+  // Word風ドキュメントHTML（自由配置テキストボックスは別レイヤーに描画するため重複統合しない）
   const resolvedDocHtml = useMemo(() => {
-    if (page.docHtml !== undefined) {
-      return sanitizeDocHtml(page.docHtml);
-    }
-    return sanitizeDocHtml(legacyTextBoxesToHtml(page.textBoxes));
-  }, [page.docHtml, page.textBoxes]);
+    return sanitizeDocHtml(page.docHtml ?? '');
+  }, [page.docHtml]);
 
   const lastCommittedHtmlRef = useRef<string>(resolvedDocHtml);
   const isComposingRef = useRef<boolean>(false);
@@ -479,15 +853,15 @@ export function PageSheetCanvas({
     }
   }, [page.id, resolvedDocHtml]);
 
-  // ツールを「テキスト」以外へ切り替えた瞬間・アンマウント・タブ非表示時に確実にDB保存＆キーボードを閉じる
+  // ツールを「ページ入力（Word風）」以外へ切り替えた瞬間・アンマウント・タブ非表示時に確実にDB保存＆キーボードを閉じる
   useEffect(() => {
-    if (!isTextEditable) {
+    if (!isDocTextEditable) {
       flushEditorToDb();
       if (editorRef.current && document.activeElement === editorRef.current) {
         editorRef.current.blur();
       }
     }
-  }, [isTextEditable, flushEditorToDb]);
+  }, [isDocTextEditable, flushEditorToDb]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -532,8 +906,22 @@ export function PageSheetCanvas({
   // ツール切替時に選択枠をクリア
   useEffect(() => {
     if (activeTool !== 'tape') setSelectedTapeId(null);
+    if (activeTool !== 'text' || textInputMode !== 'box') {
+      setSelectedTextBoxId(null);
+      setAutoFocusTextBoxId(null);
+    }
     setEraserCursor(null);
-  }, [activeTool]);
+  }, [activeTool, textInputMode]);
+
+  // ツールバーからの「＋ ボックス挿入」要求時に該当テキストボックスを選択状態にする
+  useEffect(() => {
+    if (
+      requestedFocusTextBoxId &&
+      page.textBoxes.some((tb) => tb.id === requestedFocusTextBoxId)
+    ) {
+      setSelectedTextBoxId(requestedFocusTextBoxId);
+    }
+  }, [requestedFocusTextBoxId, page.textBoxes]);
 
   // 選択中テープの Delete / Backspace キー削除
   useEffect(() => {
@@ -656,7 +1044,7 @@ export function PageSheetCanvas({
   };
 
   const handleEditorPaste = (e: ReactClipboardEvent<HTMLDivElement>) => {
-    if (!isTextEditable) return;
+    if (!isDocTextEditable) return;
     e.preventDefault();
     const rawHtml = e.clipboardData.getData('text/html');
     const plainText = e.clipboardData.getData('text/plain');
@@ -790,11 +1178,135 @@ export function PageSheetCanvas({
     }
   };
 
-  // --- シート上のマスキングテープ作成・移動・リサイズ ---
+  // --- 自由配置テキストボックス 操作ハンドラ ---
+  const handleCommitTextBoxText = useCallback(
+    (textBoxId: string, nextText: string) => {
+      onCommitPageChange(page.id, (prev) => ({
+        ...prev,
+        textBoxes: prev.textBoxes.map((item) =>
+          item.id === textBoxId ? { ...item, text: nextText } : item,
+        ),
+      }));
+    },
+    [page.id, onCommitPageChange],
+  );
+
+  const handleDeleteTextBox = useCallback(
+    (textBoxId: string) => {
+      setSelectedTextBoxId((curr) => (curr === textBoxId ? null : curr));
+      onCommitPageChange(page.id, (prev) => ({
+        ...prev,
+        textBoxes: prev.textBoxes.filter((item) => item.id !== textBoxId),
+      }));
+    },
+    [page.id, onCommitPageChange],
+  );
+
+  const handleChangeTextBoxFontSize = useCallback(
+    (textBoxId: string, delta: number) => {
+      onCommitPageChange(page.id, (prev) => ({
+        ...prev,
+        textBoxes: prev.textBoxes.map((item) =>
+          item.id === textBoxId
+            ? {
+                ...item,
+                fontSize: Math.max(12, Math.min(64, item.fontSize + delta)),
+              }
+            : item,
+        ),
+      }));
+    },
+    [page.id, onCommitPageChange],
+  );
+
+  const handleChangeTextBoxColor = useCallback(
+    (textBoxId: string, color: string) => {
+      onCommitPageChange(page.id, (prev) => ({
+        ...prev,
+        textBoxes: prev.textBoxes.map((item) =>
+          item.id === textBoxId ? { ...item, color } : item,
+        ),
+      }));
+    },
+    [page.id, onCommitPageChange],
+  );
+
+  const handleStartMoveTextBox = (
+    e: ReactPointerEvent<HTMLButtonElement>,
+    tb: TextBoxItem,
+  ) => {
+    const pos = clientToPct(e.clientX, e.clientY);
+    if (!pos) return;
+    sheetRef.current?.setPointerCapture(e.pointerId);
+    setSelectedTextBoxId(tb.id);
+    setTextDrag({
+      kind: 'move',
+      pointerId: e.pointerId,
+      textId: tb.id,
+      startX: pos.xPct,
+      startY: pos.yPct,
+      origX: tb.x,
+      origY: tb.y,
+      origW: tb.width,
+      initialSnapshot: page.textBoxes,
+      hasMoved: false,
+    });
+  };
+
+  const handleStartResizeTextBox = (
+    e: ReactPointerEvent<HTMLDivElement>,
+    tb: TextBoxItem,
+  ) => {
+    const pos = clientToPct(e.clientX, e.clientY);
+    if (!pos) return;
+    sheetRef.current?.setPointerCapture(e.pointerId);
+    setSelectedTextBoxId(tb.id);
+    setTextDrag({
+      kind: 'resize_w',
+      pointerId: e.pointerId,
+      textId: tb.id,
+      startX: pos.xPct,
+      startY: pos.yPct,
+      origX: tb.x,
+      origY: tb.y,
+      origW: tb.width,
+      initialSnapshot: page.textBoxes,
+      hasMoved: false,
+    });
+  };
+
+  // --- シート上のマスキングテープ ＆ 自由テキストボックス 作成・移動・リサイズ ---
   const handleSheetPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
-    // 暗記モードおよびテキストモードではシート側のドラッグ処理を動かさない（ネイティブ選択や誤操作防止）
+    // 自由配置テキストボックスモード時の新規配置（任意位置タップ）
+    if (isBoxTextEditable) {
+      if (e.pointerType === 'touch' && fingerScrollOnly) return;
+      const pos = clientToPct(e.clientX, e.clientY);
+      if (!pos) return;
+      e.preventDefault();
+      onFocusPage?.(page.id);
+      const newX = clampPct(Math.min(76, Math.max(2, pos.xPct)));
+      const newY = clampPct(Math.min(92, Math.max(2, pos.yPct)));
+      const newTb: TextBoxItem = {
+        id: makeId('tb'),
+        x: newX,
+        y: newY,
+        width: clampPct(Math.min(58, Math.max(26, 96 - newX))),
+        text: '',
+        fontSize: textBoxDefaultSize,
+        color: textBoxDefaultColor,
+      };
+      onCommitPageChange(page.id, (prev) => ({
+        ...prev,
+        textBoxes: [...prev.textBoxes, newTb],
+      }));
+      setSelectedTextBoxId(newTb.id);
+      setAutoFocusTextBoxId(newTb.id);
+      return;
+    }
+
+    // 暗記モードおよびページ入力モードではシート側のドラッグ処理を動かさない（ネイティブ選択や誤操作防止）
     if (activeTool !== 'tape') {
       return;
     }
@@ -817,90 +1329,146 @@ export function PageSheetCanvas({
   };
 
   const handleSheetPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!tapeDrag || tapeDrag.pointerId !== e.pointerId) return;
-    const pos = clientToPct(e.clientX, e.clientY);
-    if (!pos) return;
-    e.preventDefault();
+    if (tapeDrag && tapeDrag.pointerId === e.pointerId) {
+      const pos = clientToPct(e.clientX, e.clientY);
+      if (!pos) return;
+      e.preventDefault();
 
-    if (tapeDrag.kind === 'create') {
-      setTapeDrag({ ...tapeDrag, currX: pos.xPct, currY: pos.yPct });
+      if (tapeDrag.kind === 'create') {
+        setTapeDrag({ ...tapeDrag, currX: pos.xPct, currY: pos.yPct });
+        return;
+      }
+
+      if (tapeDrag.kind === 'move') {
+        const dx = pos.xPct - tapeDrag.startX;
+        const dy = pos.yPct - tapeDrag.startY;
+        const nx = clampPct(
+          Math.max(0, Math.min(100 - tapeDrag.w, tapeDrag.origX + dx)),
+        );
+        const ny = clampPct(
+          Math.max(0, Math.min(100 - tapeDrag.h, tapeDrag.origY + dy)),
+        );
+        setTapeDrag({ ...tapeDrag, hasMoved: true });
+        setLiveTapes(
+          tapeDrag.initialSnapshot.map((t) =>
+            t.id === tapeDrag.tapeId ? { ...t, x: nx, y: ny } : t,
+          ),
+        );
+        return;
+      }
+
+      if (tapeDrag.kind === 'resize') {
+        const dx = pos.xPct - tapeDrag.startX;
+        const dy = pos.yPct - tapeDrag.startY;
+        const nw = clampPct(
+          Math.max(3, Math.min(100 - tapeDrag.origX, tapeDrag.origW + dx)),
+        );
+        const nh = clampPct(
+          Math.max(2, Math.min(100 - tapeDrag.origY, tapeDrag.origH + dy)),
+        );
+        setTapeDrag({ ...tapeDrag, hasMoved: true });
+        setLiveTapes(
+          tapeDrag.initialSnapshot.map((t) =>
+            t.id === tapeDrag.tapeId ? { ...t, width: nw, height: nh } : t,
+          ),
+        );
+      }
       return;
     }
 
-    if (tapeDrag.kind === 'move') {
-      const dx = pos.xPct - tapeDrag.startX;
-      const dy = pos.yPct - tapeDrag.startY;
-      const nx = clampPct(
-        Math.max(0, Math.min(100 - tapeDrag.w, tapeDrag.origX + dx)),
-      );
-      const ny = clampPct(
-        Math.max(0, Math.min(100 - tapeDrag.h, tapeDrag.origY + dy)),
-      );
-      setTapeDrag({ ...tapeDrag, hasMoved: true });
-      setLiveTapes(
-        tapeDrag.initialSnapshot.map((t) =>
-          t.id === tapeDrag.tapeId ? { ...t, x: nx, y: ny } : t,
-        ),
-      );
-      return;
-    }
+    if (textDrag && textDrag.pointerId === e.pointerId) {
+      const pos = clientToPct(e.clientX, e.clientY);
+      if (!pos) return;
+      e.preventDefault();
 
-    if (tapeDrag.kind === 'resize') {
-      const dx = pos.xPct - tapeDrag.startX;
-      const dy = pos.yPct - tapeDrag.startY;
-      const nw = clampPct(
-        Math.max(3, Math.min(100 - tapeDrag.origX, tapeDrag.origW + dx)),
-      );
-      const nh = clampPct(
-        Math.max(2, Math.min(100 - tapeDrag.origY, tapeDrag.origH + dy)),
-      );
-      setTapeDrag({ ...tapeDrag, hasMoved: true });
-      setLiveTapes(
-        tapeDrag.initialSnapshot.map((t) =>
-          t.id === tapeDrag.tapeId ? { ...t, width: nw, height: nh } : t,
-        ),
-      );
+      if (textDrag.kind === 'move') {
+        const dx = pos.xPct - textDrag.startX;
+        const dy = pos.yPct - textDrag.startY;
+        const nx = clampPct(
+          Math.max(0, Math.min(100 - textDrag.origW, textDrag.origX + dx)),
+        );
+        const ny = clampPct(Math.max(0, Math.min(95, textDrag.origY + dy)));
+        setTextDrag({ ...textDrag, hasMoved: true });
+        setLiveTextBoxes(
+          textDrag.initialSnapshot.map((tb) =>
+            tb.id === textDrag.textId ? { ...tb, x: nx, y: ny } : tb,
+          ),
+        );
+      } else {
+        const dx = pos.xPct - textDrag.startX;
+        const nw = clampPct(
+          Math.max(15, Math.min(98 - textDrag.origX, textDrag.origW + dx)),
+        );
+        setTextDrag({ ...textDrag, hasMoved: true });
+        setLiveTextBoxes(
+          textDrag.initialSnapshot.map((tb) =>
+            tb.id === textDrag.textId ? { ...tb, width: nw } : tb,
+          ),
+        );
+      }
     }
   };
 
   const handleSheetPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!tapeDrag || tapeDrag.pointerId !== e.pointerId) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+    if (tapeDrag && tapeDrag.pointerId === e.pointerId) {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
 
-    if (tapeDrag.kind === 'create') {
-      const left = Math.min(tapeDrag.startX, tapeDrag.currX);
-      const top = Math.min(tapeDrag.startY, tapeDrag.currY);
-      const rawW = Math.abs(tapeDrag.currX - tapeDrag.startX);
-      const rawH = Math.abs(tapeDrag.currY - tapeDrag.startY);
+      if (tapeDrag.kind === 'create') {
+        const left = Math.min(tapeDrag.startX, tapeDrag.currX);
+        const top = Math.min(tapeDrag.startY, tapeDrag.currY);
+        const rawW = Math.abs(tapeDrag.currX - tapeDrag.startX);
+        const rawH = Math.abs(tapeDrag.currY - tapeDrag.startY);
 
-      if (rawW >= 2 || rawH >= 2) {
-        const created: MaskingTape = {
-          id: makeId('tape'),
-          x: clampPct(left),
-          y: clampPct(rawH < 2.0 ? Math.max(0, top - 1.5) : top),
-          width: clampPct(Math.max(5, rawW)),
-          height: clampPct(Math.max(3.0, rawH)),
-          color: tapeColor,
-          isRevealed: false,
-        };
+        if (rawW >= 2 || rawH >= 2) {
+          const created: MaskingTape = {
+            id: makeId('tape'),
+            x: clampPct(left),
+            y: clampPct(rawH < 2.0 ? Math.max(0, top - 1.5) : top),
+            width: clampPct(Math.max(5, rawW)),
+            height: clampPct(Math.max(3.0, rawH)),
+            color: tapeColor,
+            isRevealed: false,
+          };
+          onCommitPageChange(page.id, (prev) => ({
+            ...prev,
+            tapes: [...prev.tapes, created],
+          }));
+          setSelectedTapeId(created.id);
+        }
+      } else if (tapeDrag.hasMoved && liveTapes) {
+        const finalTapes = liveTapes;
         onCommitPageChange(page.id, (prev) => ({
           ...prev,
-          tapes: [...prev.tapes, created],
+          tapes: finalTapes,
         }));
-        setSelectedTapeId(created.id);
       }
-    } else if (tapeDrag.hasMoved && liveTapes) {
-      const finalTapes = liveTapes;
-      onCommitPageChange(page.id, (prev) => ({
-        ...prev,
-        tapes: finalTapes,
-      }));
+
+      setLiveTapes(null);
+      setTapeDrag(null);
+      return;
     }
 
-    setLiveTapes(null);
-    setTapeDrag(null);
+    if (textDrag && textDrag.pointerId === e.pointerId) {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+      if (textDrag.hasMoved && liveTextBoxes) {
+        const movedById = new Map(liveTextBoxes.map((b) => [b.id, b]));
+        onCommitPageChange(page.id, (prev) => ({
+          ...prev,
+          textBoxes: prev.textBoxes.map((item) => {
+            const moved = movedById.get(item.id);
+            return moved
+              ? { ...item, x: moved.x, y: moved.y, width: moved.width }
+              : item;
+          }),
+        }));
+      }
+      setLiveTextBoxes(null);
+      setTextDrag(null);
+    }
   };
 
   return (
@@ -918,7 +1486,7 @@ export function PageSheetCanvas({
             : 'pan-x pan-y pinch-zoom',
       }}
       className={`a4-sheet-container relative w-full aspect-[210/297] bg-white rounded-[3px] shadow-[0_2px_20px_rgba(15,23,42,0.10)] border border-slate-200/90 overflow-hidden print:shadow-none print:border-none print:rounded-none ${
-        isTextEditable
+        isDocTextEditable || isBoxTextEditable
           ? 'select-text cursor-text'
           : isPdfTextSelectable
             ? 'select-text'
@@ -950,11 +1518,15 @@ export function PageSheetCanvas({
         role="textbox"
         aria-multiline="true"
         aria-label={`ページ ${pageNumber} 本文`}
-        contentEditable={isTextEditable}
+        contentEditable={isDocTextEditable}
         suppressContentEditableWarning
         spellCheck={false}
         data-empty="true"
-        data-placeholder="ここをタップして文章を入力…"
+        data-placeholder={
+          isBoxTextEditable
+            ? ''
+            : 'ここをタップして文章を入力…'
+        }
         onFocus={handleEditorFocus}
         onBlur={flushEditorToDb}
         onInput={scheduleEditorSave}
@@ -969,9 +1541,9 @@ export function PageSheetCanvas({
         onMouseUp={onSelectionChangeInEditor}
         onPaste={handleEditorPaste}
         style={{
-          pointerEvents: isTextEditable ? 'auto' : 'none',
-          userSelect: isTextEditable ? 'text' : 'none',
-          WebkitUserSelect: isTextEditable ? 'text' : 'none',
+          pointerEvents: isDocTextEditable ? 'auto' : 'none',
+          userSelect: isDocTextEditable ? 'text' : 'none',
+          WebkitUserSelect: isDocTextEditable ? 'text' : 'none',
         }}
         className="word-doc-layer absolute inset-0 z-10"
       />
@@ -1016,6 +1588,45 @@ export function PageSheetCanvas({
                 </span>
                 {item.hasEOL && <br role="presentation" />}
               </Fragment>
+            );
+          })}
+        </div>
+      )}
+
+      {/* ②-C 自由配置テキストボックスレイヤー（cqw比例・同一DOMで編集⇔暗記でズレゼロ） */}
+      {effectiveTextBoxes.length > 0 && (
+        <div
+          aria-label={`ページ ${pageNumber} 自由テキストボックス`}
+          className="absolute inset-0 z-[18] pointer-events-none"
+        >
+          {effectiveTextBoxes.map((tb) => {
+            const isSelected = isBoxTextEditable && selectedTextBoxId === tb.id;
+            const shouldFocus =
+              autoFocusTextBoxId === tb.id || requestedFocusTextBoxId === tb.id;
+            return (
+              <FloatingTextBoxItem
+                key={tb.id}
+                textBox={tb}
+                isBoxEditable={isBoxTextEditable}
+                isSelected={isSelected}
+                shouldAutoFocus={shouldFocus}
+                isDraggingThisBox={textDrag?.textId === tb.id}
+                onAutoFocused={() => {
+                  if (autoFocusTextBoxId === tb.id) {
+                    setAutoFocusTextBoxId(null);
+                  }
+                  if (requestedFocusTextBoxId === tb.id) {
+                    onClearRequestedFocusTextBox?.();
+                  }
+                }}
+                onSelect={() => setSelectedTextBoxId(tb.id)}
+                onCommitText={handleCommitTextBoxText}
+                onDelete={handleDeleteTextBox}
+                onChangeFontSize={handleChangeTextBoxFontSize}
+                onChangeColor={handleChangeTextBoxColor}
+                onStartMove={handleStartMoveTextBox}
+                onStartResizeWidth={handleStartResizeTextBox}
+              />
             );
           })}
         </div>
@@ -1137,7 +1748,7 @@ export function PageSheetCanvas({
                 } ${
                   activeTool === 'view'
                     ? 'pointer-events-auto cursor-pointer hover:brightness-98 active:scale-[0.995]'
-                    : isTextEditable
+                    : isDocTextEditable || isBoxTextEditable
                       ? 'pointer-events-none opacity-45'
                       : 'pointer-events-none'
                 }`}

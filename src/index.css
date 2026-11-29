@@ -141,6 +141,41 @@
   color: transparent;
 }
 
+/* =========================================================
+   自由配置テキストボックス（位置ズレゼロ・cqw比例）
+   - 編集時と閲覧(暗記)時で同一DOM・同一CSSを維持
+   - 選択枠は border ではなく ring (box-shadow) を使いレイアウト変化ゼロ
+   ========================================================= */
+.floating-textbox-content {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: calc(1.45em + 0.9cqw);
+  padding: 0.45cqw 0.65cqw;
+  margin: 0;
+  border: none;
+  outline: none;
+  font-family:
+    "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo",
+    system-ui, -apple-system, sans-serif;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: break-word;
+  caret-color: #0284c7;
+}
+
+.floating-textbox-content p,
+.floating-textbox-content div {
+  margin: 0;
+}
+
+.floating-textbox-content[data-empty="true"][contenteditable="true"]::before {
+  content: attr(data-placeholder);
+  color: #94a3b8;
+  pointer-events: none;
+}
+
 @media print {
   @page {
     size: A4 portrait;

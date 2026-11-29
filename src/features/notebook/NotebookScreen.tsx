@@ -44,12 +44,15 @@ import type {
   PaperTemplate,
   TapeColor,
   TapePrintMode,
+  TextBoxItem,
+  TextInputMode,
 } from '../../types';
 import { sanitizeDocHtml } from '../../utils/docHtmlHelper';
 import {
   clampPct,
   PageSheetCanvas,
   TAPE_PALETTE,
+  TEXT_BOX_COLOR_PRESETS,
   TEXT_COLOR_PRESETS,
 } from './PageSheetCanvas';
 import {
@@ -81,6 +84,12 @@ const HIGHLIGHTER_WIDTH_PRESETS = [
   { value: 6, label: '中' },
   { value: 9, label: '太' },
   { value: 13, label: '極太' },
+];
+
+const TEXT_BOX_SIZE_PRESETS = [
+  { value: 16, label: '小' },
+  { value: 20, label: '中' },
+  { value: 28, label: '大' },
 ];
 
 type BlockHeadingTag = 'H1' | 'H2' | 'P';
@@ -133,7 +142,16 @@ export function NotebookScreen({
     HIGHLIGHTER_WIDTH_PRESETS[1].value,
   );
 
-  // 5. Word風テキストエディタの現在の書式状態
+  // 5. テキスト入力モード（Word風ページ入力 ／ 自由配置ボックス）と書式状態
+  const [textInputMode, setTextInputMode] = useState<TextInputMode>('doc');
+  const [textBoxDefaultColor, setTextBoxDefaultColor] = useState<string>(
+    TEXT_BOX_COLOR_PRESETS[0].value,
+  );
+  const [textBoxDefaultSize, setTextBoxDefaultSize] = useState<number>(20);
+  const [requestedFocusTextBoxId, setRequestedFocusTextBoxId] = useState<
+    string | null
+  >(null);
+
   const [focusedPageId, setFocusedPageId] = useState<string | null>(null);
   const [activeBlockTag, setActiveBlockTag] = useState<BlockHeadingTag>('P');
   const [isBoldActive, setIsBoldActive] = useState<boolean>(false);
@@ -271,6 +289,7 @@ export function NotebookScreen({
   // 「テキスト（T）」ツール選択時にアクティブページの余白内へ自然にカーソルを出す
   const handleSelectTextTool = () => {
     setActiveTool('text');
+    if (textInputMode !== 'doc') return;
     window.requestAnimationFrame(() => {
       const targetId = focusedPageId || currentPage?.id;
       if (!targetId) return;
@@ -437,7 +456,8 @@ export function NotebookScreen({
         const isOnlyRevealToggle =
           beforeSnap.docHtml === afterSnap.docHtml &&
           beforeSnap.strokes.length === afterSnap.strokes.length &&
-          beforeSnap.textBoxes.length === afterSnap.textBoxes.length &&
+          JSON.stringify(beforeSnap.textBoxes) ===
+            JSON.stringify(afterSnap.textBoxes) &&
           beforeSnap.template === afterSnap.template &&
           beforeSnap.tapes.length === afterSnap.tapes.length &&
           beforeSnap.tapes.every(
@@ -461,6 +481,29 @@ export function NotebookScreen({
     },
     [notebook.id],
   );
+
+  // 現在ページへ自由配置テキストボックスをワンタップ挿入する
+  const handleInsertTextBoxOnCurrentPage = () => {
+    const targetPage =
+      pages.find((p) => p.id === focusedPageId) ?? currentPage;
+    if (!targetPage) return;
+    const offsetStep = (targetPage.textBoxes.length % 5) * 6;
+    const newTb: TextBoxItem = {
+      id: makeId('tb'),
+      x: clampPct(18 + (targetPage.textBoxes.length % 3) * 4),
+      y: clampPct(24 + offsetStep),
+      width: 48,
+      text: '',
+      fontSize: textBoxDefaultSize,
+      color: textBoxDefaultColor,
+    };
+    setTextInputMode('box');
+    handleCommitPageChange(targetPage.id, (prev) => ({
+      ...prev,
+      textBoxes: [...prev.textBoxes, newTb],
+    }));
+    setRequestedFocusTextBoxId(newTb.id);
+  };
 
   // 選択中の文字の上にワンタップで「マスキングテープ（穴埋め）」を自動配置する
   const handleMaskSelectedText = () => {
@@ -1122,147 +1165,249 @@ export function NotebookScreen({
         {/* 2段目：編集ツール選択時のみ下部にオーバーレイ表示する書式バー／パレット（モード切替時に用紙が1pxも上下移動しない） */}
         {activeTool !== 'view' && (
           <div className="absolute inset-x-0 top-full z-30 min-h-[40px] px-3 sm:px-4 py-1 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-2xs flex items-center justify-center gap-2 sm:gap-2.5 text-xs overflow-x-auto">
-            {/* Word風テキスト書式バー（テキストツール選択時のみ表示） */}
+            {/* テキスト書式バー（ページ入力／ボックス配置の切替 ＋ 各コントロール） */}
             {activeTool === 'text' && (
               <>
-                {/* 文字サイズ（大見出し／中見出し／本文） */}
-                <div className="inline-flex items-center bg-white rounded-full p-0.5 border border-slate-200 shrink-0">
-                  {(
-                    [
-                      { tag: 'H1', label: '大見出し' },
-                      { tag: 'H2', label: '中見出し' },
-                      { tag: 'P', label: '本文' },
-                    ] as const
-                  ).map((item) => {
-                    const active = activeBlockTag === item.tag;
-                    return (
+                {/* ページ入力 (Word風) / ボックス配置 切替 */}
+                <div className="inline-flex items-center bg-slate-200/70 rounded-full p-0.5 border border-slate-200 shrink-0">
+                  <button
+                    type="button"
+                    onMouseDown={keepEditorSelection}
+                    onClick={() => setTextInputMode('doc')}
+                    className={`px-2.5 py-1 rounded-full font-bold transition-colors cursor-pointer ${
+                      textInputMode === 'doc'
+                        ? 'bg-sky-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    ページ入力
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={keepEditorSelection}
+                    onClick={() => setTextInputMode('box')}
+                    className={`px-2.5 py-1 rounded-full font-bold transition-colors cursor-pointer ${
+                      textInputMode === 'box'
+                        ? 'bg-sky-600 text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    ボックス
+                  </button>
+                </div>
+
+                <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                {textInputMode === 'doc' ? (
+                  <>
+                    {/* 文字サイズ（大見出し／中見出し／本文） */}
+                    <div className="inline-flex items-center bg-white rounded-full p-0.5 border border-slate-200 shrink-0">
+                      {(
+                        [
+                          { tag: 'H1', label: '大見出し' },
+                          { tag: 'H2', label: '中見出し' },
+                          { tag: 'P', label: '本文' },
+                        ] as const
+                      ).map((item) => {
+                        const active = activeBlockTag === item.tag;
+                        return (
+                          <button
+                            key={item.tag}
+                            type="button"
+                            onMouseDown={keepEditorSelection}
+                            onClick={() => handleApplyBlockTag(item.tag)}
+                            className={`px-2.5 py-1 rounded-full font-bold transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-slate-900 text-white'
+                                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                            }`}
+                          >
+                            {item.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                    {/* 太字 (B) */}
+                    <button
+                      type="button"
+                      title="太字 (B)"
+                      aria-label="太字"
+                      onMouseDown={keepEditorSelection}
+                      onClick={handleToggleBold}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-extrabold border transition-colors cursor-pointer shrink-0 ${
+                        isBoldActive
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Bold className="w-3.5 h-3.5" />
+                      <span>B</span>
+                    </button>
+
+                    {/* 文字色（黒・赤・青） */}
+                    <div className="inline-flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-full border border-slate-200 shrink-0">
+                      {TEXT_COLOR_PRESETS.map((c) => {
+                        const selected = activeTextColor === c.value;
+                        return (
+                          <button
+                            key={c.value}
+                            type="button"
+                            title={`文字色: ${c.label}`}
+                            aria-label={`文字色: ${c.label}`}
+                            onMouseDown={keepEditorSelection}
+                            onClick={() => handleApplyTextColor(c.value)}
+                            style={{ backgroundColor: c.value }}
+                            className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
+                              selected
+                                ? 'ring-2 ring-offset-1 ring-sky-500 scale-110'
+                                : 'opacity-75 hover:opacity-100'
+                            }`}
+                          />
+                        );
+                      })}
+                    </div>
+
+                    <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                    {/* 箇条書きリスト（・） ＆ 番号付きリスト（1.） */}
+                    <div className="inline-flex items-center gap-1 shrink-0">
                       <button
-                        key={item.tag}
                         type="button"
+                        title="箇条書きリスト（・）"
+                        aria-label="箇条書きリスト"
                         onMouseDown={keepEditorSelection}
-                        onClick={() => handleApplyBlockTag(item.tag)}
-                        className={`px-2.5 py-1 rounded-full font-bold transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-slate-900 text-white'
-                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                        onClick={() => handleToggleList(false)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold border transition-colors cursor-pointer ${
+                          isBulletList
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                         }`}
                       >
-                        {item.label}
+                        <List className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">・箇条書き</span>
                       </button>
-                    );
-                  })}
-                </div>
 
-                <span className="w-px h-4 bg-slate-300 shrink-0" />
-
-                {/* 太字 (B) */}
-                <button
-                  type="button"
-                  title="太字 (B)"
-                  aria-label="太字"
-                  onMouseDown={keepEditorSelection}
-                  onClick={handleToggleBold}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-extrabold border transition-colors cursor-pointer shrink-0 ${
-                    isBoldActive
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  <Bold className="w-3.5 h-3.5" />
-                  <span>B</span>
-                </button>
-
-                {/* 文字色（黒・赤・青） */}
-                <div className="inline-flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-full border border-slate-200 shrink-0">
-                  {TEXT_COLOR_PRESETS.map((c) => {
-                    const selected = activeTextColor === c.value;
-                    return (
                       <button
-                        key={c.value}
                         type="button"
-                        title={`文字色: ${c.label}`}
-                        aria-label={`文字色: ${c.label}`}
+                        title="番号付きリスト（1.）"
+                        aria-label="番号付きリスト"
                         onMouseDown={keepEditorSelection}
-                        onClick={() => handleApplyTextColor(c.value)}
-                        style={{ backgroundColor: c.value }}
-                        className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
-                          selected
-                            ? 'ring-2 ring-offset-1 ring-sky-500 scale-110'
-                            : 'opacity-75 hover:opacity-100'
+                        onClick={() => handleToggleList(true)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold border transition-colors cursor-pointer ${
+                          isNumberList
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
                         }`}
-                      />
-                    );
-                  })}
-                </div>
+                      >
+                        <ListOrdered className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">1. 番号</span>
+                      </button>
+                    </div>
 
-                <span className="w-px h-4 bg-slate-300 shrink-0" />
+                    <span className="w-px h-4 bg-slate-300 shrink-0" />
 
-                {/* 箇条書きリスト（・） ＆ 番号付きリスト（1.） */}
-                <div className="inline-flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    title="箇条書きリスト（・）"
-                    aria-label="箇条書きリスト"
-                    onMouseDown={keepEditorSelection}
-                    onClick={() => handleToggleList(false)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold border transition-colors cursor-pointer ${
-                      isBulletList
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    <List className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">・箇条書き</span>
-                  </button>
+                    {/* 選択中の文字をワンタップで「マスキングテープ（穴埋め）」にするボタン */}
+                    <div className="inline-flex items-center gap-1.5 shrink-0">
+                      {(['yellow', 'red', 'blue'] as TapeColor[]).map((tc) => (
+                        <button
+                          key={tc}
+                          type="button"
+                          title={`穴埋めテープ色: ${TAPE_PALETTE[tc].label}`}
+                          aria-label={`穴埋めテープ色: ${TAPE_PALETTE[tc].label}`}
+                          onMouseDown={keepEditorSelection}
+                          onClick={() => setTapeColor(tc)}
+                          style={{ backgroundColor: TAPE_PALETTE[tc].swatch }}
+                          className={`w-4 h-4 rounded-xs border border-black/15 cursor-pointer transition-transform ${
+                            tapeColor === tc
+                              ? 'ring-2 ring-slate-900 scale-110'
+                              : 'opacity-70 hover:opacity-100'
+                          }`}
+                        />
+                      ))}
+                      <button
+                        type="button"
+                        title="ドラッグで選択中の文字の上にマスキングテープ（穴埋め）を貼ります"
+                        onMouseDown={keepEditorSelection}
+                        onClick={handleMaskSelectedText}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 font-bold transition-colors cursor-pointer"
+                      >
+                        <Sticker className="w-3.5 h-3.5 text-amber-700" />
+                        <span>テープで隠す</span>
+                      </button>
+                    </div>
 
-                  <button
-                    type="button"
-                    title="番号付きリスト（1.）"
-                    aria-label="番号付きリスト"
-                    onMouseDown={keepEditorSelection}
-                    onClick={() => handleToggleList(true)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold border transition-colors cursor-pointer ${
-                      isNumberList
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    <ListOrdered className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">1. 番号</span>
-                  </button>
-                </div>
+                    <span className="w-px h-4 bg-slate-300 shrink-0" />
 
-                <span className="w-px h-4 bg-slate-300 shrink-0" />
-
-                {/* 選択中の文字をワンタップで「マスキングテープ（穴埋め）」にするボタン */}
-                <div className="inline-flex items-center gap-1.5 shrink-0">
-                  {(['yellow', 'red', 'blue'] as TapeColor[]).map((tc) => (
+                    {/* 自由配置テキストボックスを現在ページへ即座に挿入 */}
                     <button
-                      key={tc}
                       type="button"
-                      title={`穴埋めテープ色: ${TAPE_PALETTE[tc].label}`}
-                      aria-label={`穴埋めテープ色: ${TAPE_PALETTE[tc].label}`}
-                      onMouseDown={keepEditorSelection}
-                      onClick={() => setTapeColor(tc)}
-                      style={{ backgroundColor: TAPE_PALETTE[tc].swatch }}
-                      className={`w-4 h-4 rounded-xs border border-black/15 cursor-pointer transition-transform ${
-                        tapeColor === tc
-                          ? 'ring-2 ring-slate-900 scale-110'
-                          : 'opacity-70 hover:opacity-100'
-                      }`}
-                    />
-                  ))}
-                  <button
-                    type="button"
-                    title="ドラッグで選択中の文字の上にマスキングテープ（穴埋め）を貼ります"
-                    onMouseDown={keepEditorSelection}
-                    onClick={handleMaskSelectedText}
-                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 font-bold transition-colors cursor-pointer"
-                  >
-                    <Sticker className="w-3.5 h-3.5 text-amber-700" />
-                    <span>テープで隠す</span>
-                  </button>
-                </div>
+                      title="好きな位置へ移動・リサイズできるテキストボックスを挿入します"
+                      onClick={handleInsertTextBoxOnCurrentPage}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold transition-colors cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>ボックス挿入</span>
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {/* ボックス配置モード時の設定・挿入コントロール */}
+                    <div className="inline-flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-full border border-slate-200 shrink-0">
+                      {TEXT_BOX_COLOR_PRESETS.map((c) => (
+                        <button
+                          key={c.value}
+                          type="button"
+                          title={`新規ボックス色: ${c.label}`}
+                          aria-label={`新規ボックス色: ${c.label}`}
+                          onClick={() => setTextBoxDefaultColor(c.value)}
+                          style={{ backgroundColor: c.value }}
+                          className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
+                            textBoxDefaultColor === c.value
+                              ? 'ring-2 ring-offset-1 ring-sky-500 scale-110'
+                              : 'opacity-75 hover:opacity-100'
+                          }`}
+                        />
+                      ))}
+                    </div>
+
+                    <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                    <div className="inline-flex items-center gap-1 shrink-0">
+                      {TEXT_BOX_SIZE_PRESETS.map((s) => (
+                        <button
+                          key={s.value}
+                          type="button"
+                          onClick={() => setTextBoxDefaultSize(s.value)}
+                          className={`px-2.5 py-1 rounded-full font-bold cursor-pointer ${
+                            textBoxDefaultSize === s.value
+                              ? 'bg-slate-900 text-white'
+                              : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {s.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                    <button
+                      type="button"
+                      onClick={handleInsertTextBoxOnCurrentPage}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-sky-500 hover:bg-sky-600 text-white font-bold transition-colors cursor-pointer shrink-0"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>ボックス追加</span>
+                    </button>
+
+                    <span className="hidden lg:inline text-slate-500 font-medium shrink-0">
+                      ページ上をタップして好きな位置に配置できます
+                    </span>
+                  </>
+                )}
               </>
             )}
 
@@ -1484,6 +1629,13 @@ export function NotebookScreen({
                 highlighterColor={highlighterColor}
                 highlighterWidth={highlighterWidth}
                 tapeColor={tapeColor}
+                textInputMode={textInputMode}
+                textBoxDefaultColor={textBoxDefaultColor}
+                textBoxDefaultSize={textBoxDefaultSize}
+                requestedFocusTextBoxId={requestedFocusTextBoxId}
+                onClearRequestedFocusTextBox={() =>
+                  setRequestedFocusTextBoxId(null)
+                }
                 fingerScrollOnly={fingerScrollOnly}
                 printMode={activePrintMode}
                 onFocusPage={setFocusedPageId}
