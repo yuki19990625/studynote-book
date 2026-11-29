@@ -1,12 +1,16 @@
 export type PaperTemplate = 'blank' | 'ruled' | 'grid';
-export type TapeColor = 'red' | 'blue' | 'green' | 'yellow';
+export type TapeColor = 'yellow' | 'red' | 'blue';
 export type ActiveTool =
   | 'view'
+  | 'tape'
   | 'pen'
   | 'highlighter'
-  | 'tape'
-  | 'text'
-  | 'eraser';
+  | 'eraser'
+  | 'text';
+
+/** A4縦 (1 : √2) の固定論理キャンバス基準サイズ */
+export const PAGE_BASE_WIDTH = 1000;
+export const PAGE_BASE_HEIGHT = 1414;
 
 export interface Folder {
   id: string;
@@ -28,8 +32,8 @@ export interface Notebook {
 }
 
 export interface StrokePoint {
-  x: number; // 0..1 正規化座標
-  y: number; // 0..1 正規化座標
+  x: number; // 0..1000 (PAGE_BASE_WIDTH 基準) ※旧 0..1 データも自動互換対応
+  y: number; // 0..1414 (PAGE_BASE_HEIGHT 基準)
   pressure?: number;
 }
 
@@ -37,7 +41,7 @@ export interface InkStroke {
   id: string;
   tool: 'pen' | 'highlighter' | 'eraser';
   color: string;
-  width: number;
+  width: number; // PAGE_BASE_WIDTH(1000) 基準の線幅
   points: StrokePoint[];
 }
 
@@ -57,7 +61,7 @@ export interface TextBoxItem {
   y: number; // 0..100 (%)
   width: number; // 0..100 (%)
   text: string;
-  fontSize: number;
+  fontSize: number; // PAGE_BASE_WIDTH(1000) 基準のpxサイズ
   color: string;
 }
 
@@ -73,6 +77,9 @@ export interface NotebookPage {
   createdAt: number;
   updatedAt: number;
 }
+
+/** 印刷／PDF保存時のマスキングテープ表現モード */
+export type TapePrintMode = 'blank_box' | 'revealed' | 'as_is';
 
 export interface SimpleBackupFile {
   app: 'StudyNoteGood';

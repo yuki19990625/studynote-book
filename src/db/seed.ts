@@ -1,19 +1,42 @@
 import type { Notebook, NotebookPage } from '../types';
 import { db } from './database';
 
-const SEED_KEY = 'studynote_good_seeded_v1';
+const SEED_KEY = 'studynote_good_seeded_v2';
 let seedPromise: Promise<void> | null = null;
 
 /**
- * 初回起動時に Goodnotes 風マスキングテープの使い方がすぐ試せるサンプルノートを1冊だけ自動作成する
+ * 初回起動時に Goodnotes 風マスキングテープ（黄・赤・青）の使い方がすぐ試せるサンプルノートを1冊作成する
  */
 export function ensureSampleNotebook(): Promise<void> {
   if (seedPromise) return seedPromise;
 
   seedPromise = (async () => {
     const count = await db.notebooks.count();
-    if (count > 0 || localStorage.getItem(SEED_KEY) === 'true') {
-      if (count > 0) localStorage.setItem(SEED_KEY, 'true');
+    if (count > 0) {
+      // 既存の v1 サンプルに 'green' テープが含まれている場合は3色仕様('yellow')へ安全にマイグレーション
+      if (localStorage.getItem(SEED_KEY) !== 'true') {
+        const allPages = await db.pages.toArray();
+        for (const p of allPages) {
+          const hasLegacyColor = p.tapes.some(
+            (t) =>
+              t.color !== 'yellow' && t.color !== 'red' && t.color !== 'blue',
+          );
+          if (hasLegacyColor) {
+            await db.pages.update(p.id, {
+              tapes: p.tapes.map((t) =>
+                t.color !== 'yellow' && t.color !== 'red' && t.color !== 'blue'
+                  ? { ...t, color: 'yellow' }
+                  : t,
+              ),
+            });
+          }
+        }
+        localStorage.setItem(SEED_KEY, 'true');
+      }
+      return;
+    }
+
+    if (localStorage.getItem(SEED_KEY) === 'true') {
       return;
     }
 
@@ -37,102 +60,102 @@ export function ensureSampleNotebook(): Promise<void> {
       textBoxes: [
         {
           id: 'tb_sample_title',
-          x: 8,
-          y: 7,
-          width: 84,
-          text: '細胞のエネルギーと光合成まとめ',
-          fontSize: 22,
+          x: 7,
+          y: 6,
+          width: 86,
+          text: '細胞のエネルギーと歴史重要まとめ',
+          fontSize: 28,
           color: '#0f172a',
         },
         {
           id: 'tb_sample_guide',
-          x: 8,
-          y: 13.5,
-          width: 84,
-          text: '色付きのマスキングテープをタップすると、めくれて下の答えが見えます。上部のツールバーからペンや新しいテープも自由に書き込めます。',
-          fontSize: 13,
+          x: 7,
+          y: 11.5,
+          width: 86,
+          text: '暗記モード（手のひらアイコン）で色付きテープをタップすると、半透明にめくれて答えを確認できます。',
+          fontSize: 16,
           color: '#64748b',
         },
         {
           id: 'tb_sample_q1',
-          x: 8,
-          y: 25,
-          width: 84,
-          text: '1. すべての生物が共通して使う「エネルギーの通貨」と呼ばれる物質',
-          fontSize: 15,
+          x: 7,
+          y: 21,
+          width: 86,
+          text: '1. すべての生物が共通して利用する「エネルギーの通貨」と呼ばれる物質',
+          fontSize: 19,
           color: '#1e293b',
         },
         {
           id: 'tb_sample_a1',
-          x: 12,
-          y: 30.5,
-          width: 60,
-          text: '→  アデノシン三リン酸（ATP）',
-          fontSize: 18,
+          x: 11,
+          y: 26,
+          width: 65,
+          text: '答え： アデノシン三リン酸（ATP）',
+          fontSize: 23,
           color: '#dc2626',
         },
         {
           id: 'tb_sample_q2',
-          x: 8,
-          y: 41,
-          width: 84,
+          x: 7,
+          y: 36,
+          width: 86,
           text: '2. 植物細胞で光エネルギーを使って有機物を合成する細胞小器官',
-          fontSize: 15,
+          fontSize: 19,
           color: '#1e293b',
         },
         {
           id: 'tb_sample_a2',
-          x: 12,
-          y: 46.5,
-          width: 55,
-          text: '→  葉緑体（二重膜構造・独自DNAをもつ）',
-          fontSize: 18,
-          color: '#059669',
+          x: 11,
+          y: 41,
+          width: 68,
+          text: '答え： 葉緑体（二重膜・独自DNAをもつ）',
+          fontSize: 23,
+          color: '#0f172a',
         },
         {
           id: 'tb_sample_q3',
-          x: 8,
-          y: 57,
-          width: 84,
-          text: '3. 明治維新：全国の藩を廃止し中央から府知事・県令を派遣した改革（1871年）',
-          fontSize: 15,
+          x: 7,
+          y: 51,
+          width: 86,
+          text: '3. 全国の藩を廃止し中央から府知事・県令を派遣した改革と実施年',
+          fontSize: 19,
           color: '#1e293b',
         },
         {
           id: 'tb_sample_a3',
-          x: 12,
-          y: 62.5,
-          width: 55,
-          text: '→  廃藩置県（1871年）',
-          fontSize: 18,
+          x: 11,
+          y: 56,
+          width: 65,
+          text: '答え： 廃藩置県（1871年）',
+          fontSize: 23,
           color: '#2563eb',
         },
       ],
       tapes: [
         {
           id: 'tape_sample_1',
-          x: 15,
-          y: 29.8,
-          width: 44,
-          height: 4.8,
+          x: 18,
+          y: 25.4,
+          width: 39,
+          height: 4.2,
           color: 'red',
           isRevealed: false,
         },
         {
           id: 'tape_sample_2',
-          x: 15,
-          y: 45.8,
-          width: 52,
-          height: 4.8,
-          color: 'green',
+          x: 18,
+          y: 40.4,
+          width: 49,
+          height: 4.2,
+          color: 'yellow',
           isRevealed: false,
         },
         {
           id: 'tape_sample_3',
-          x: 15,
-          y: 61.8,
-          width: 36,
-          height: 4.8,
+          x: 18,
+          y: 55.4,
+          width: 34,
+          height: 4.2,
           color: 'blue',
           isRevealed: false,
         },
@@ -151,11 +174,11 @@ export function ensureSampleNotebook(): Promise<void> {
       textBoxes: [
         {
           id: 'tb_sample_p2',
-          x: 8,
-          y: 9,
-          width: 84,
-          text: '2ページ目（自由ノートページ）\n上部のペン・マーカー・テキスト・マスキングテープを使って自由にまとめを作れます。',
-          fontSize: 14,
+          x: 7,
+          y: 7,
+          width: 86,
+          text: '2ページ目（自由演習ノート）\n上部のツールバーから「ペン」「蛍光ペン」「テキスト(T)」「マスキングテープ」を選んで自由に書き込めます。',
+          fontSize: 18,
           color: '#64748b',
         },
       ],
