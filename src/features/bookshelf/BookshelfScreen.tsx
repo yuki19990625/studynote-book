@@ -38,6 +38,7 @@ import type {
   NotebookPage,
   PaperTemplate,
 } from '../../types';
+import { htmlToPlainText } from '../../utils/docHtmlHelper';
 import {
   convertPdfToPageDataUrls,
   loadImageFileToDataUrl,
@@ -194,11 +195,13 @@ export function BookshelfScreen({
       return notebooks.filter((n) => {
         if (n.title.toLowerCase().includes(trimmedSearch)) return true;
         const nbPages = pagesByNotebook.get(n.id) ?? [];
-        return nbPages.some((p) =>
-          p.textBoxes.some((tb) =>
+        return nbPages.some((p) => {
+          const docText = htmlToPlainText(p.docHtml).toLowerCase();
+          if (docText.includes(trimmedSearch)) return true;
+          return p.textBoxes.some((tb) =>
             tb.text.toLowerCase().includes(trimmedSearch),
-          ),
-        );
+          );
+        });
       });
     }
     return notebooks
@@ -800,11 +803,16 @@ export function BookshelfScreen({
                         </div>
                       </div>
 
-                      {firstPage && firstPage.textBoxes.length > 0 && (
-                        <div className="text-[8px] text-slate-400 line-clamp-4 leading-relaxed px-0.5">
-                          {firstPage.textBoxes.map((t) => t.text).join('\n')}
-                        </div>
-                      )}
+                      {firstPage &&
+                        (firstPage.docHtml ||
+                          firstPage.textBoxes.length > 0) && (
+                          <div className="text-[8px] text-slate-400 line-clamp-4 leading-relaxed px-0.5 whitespace-pre-line">
+                            {htmlToPlainText(firstPage.docHtml) ||
+                              firstPage.textBoxes
+                                .map((t) => t.text)
+                                .join('\n')}
+                          </div>
+                        )}
 
                       <div className="flex items-center justify-end">
                         {firstPage && firstPage.tapes.length > 0 && (

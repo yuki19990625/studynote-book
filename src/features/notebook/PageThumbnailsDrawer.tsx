@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { NotebookPage, PaperTemplate } from '../../types';
+import { htmlToPlainText } from '../../utils/docHtmlHelper';
 import {
   convertPdfToPageDataUrls,
   loadImageFileToDataUrl,
@@ -217,11 +218,13 @@ export function PageThumbnailsDrawer({
                         className="w-full h-full object-contain bg-white"
                       />
                     )}
-                    {!p.backgroundDataUrl && p.textBoxes.length > 0 && (
-                      <div className="p-2.5 text-[8px] text-slate-500 line-clamp-5 leading-tight pointer-events-none">
-                        {p.textBoxes.map((t) => t.text).join('\n')}
-                      </div>
-                    )}
+                    {!p.backgroundDataUrl &&
+                      (p.docHtml || p.textBoxes.length > 0) && (
+                        <div className="p-2.5 text-[8px] text-slate-500 line-clamp-6 leading-tight whitespace-pre-line pointer-events-none">
+                          {htmlToPlainText(p.docHtml) ||
+                            p.textBoxes.map((t) => t.text).join('\n')}
+                        </div>
+                      )}
                     {p.tapes.length > 0 && (
                       <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-rose-500 text-white text-[9px] font-bold">
                         テープ {p.tapes.length}

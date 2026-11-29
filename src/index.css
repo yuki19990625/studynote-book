@@ -16,6 +16,98 @@
   }
 }
 
+/* =========================================================
+   A4ページシート：コンテナ幅比例 (cqw) のWord風ドキュメントレイヤー
+   - CSS transform: scale() を一切使わないため、ブラウザ標準の
+     テキスト選択・カーソル位置・日本語IME・コピペが1pxもズレない
+   - 編集時(contenteditable="true")と暗記閲覧時(contenteditable="false")で
+     同一DOM・同一CSSを維持し、モード切替時の文字移動を完全にゼロにする
+   - 1000×1414 基準の罫線 (y = 110 + 38k) と 2.0cqw × 1.9 = 3.8cqw が一致
+   ========================================================= */
+.a4-sheet-container {
+  container-type: inline-size;
+}
+
+.word-doc-layer {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  padding: 7.2cqw 7.2cqw;
+  margin: 0;
+  border: none;
+  outline: none;
+  font-family:
+    "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo",
+    system-ui, -apple-system, sans-serif;
+  font-size: 2cqw;
+  line-height: 1.9;
+  color: #0f172a;
+  word-break: break-word;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  caret-color: #0284c7;
+}
+
+.word-doc-layer[data-empty="true"][contenteditable="true"]::before {
+  content: attr(data-placeholder);
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+.word-doc-layer h1 {
+  font-size: 3.1cqw;
+  font-weight: 800;
+  line-height: 1.45;
+  margin: 0 0 1.1cqw 0;
+  padding-bottom: 0.45cqw;
+  border-bottom: 0.2cqw solid #cbd5e1;
+  color: #0f172a;
+}
+
+.word-doc-layer h2 {
+  font-size: 2.45cqw;
+  font-weight: 700;
+  line-height: 1.55;
+  margin: 1cqw 0 0.45cqw 0;
+  color: #1e293b;
+}
+
+.word-doc-layer h3 {
+  font-size: 2.15cqw;
+  font-weight: 700;
+  line-height: 1.65;
+  margin: 0.7cqw 0 0.3cqw 0;
+  color: #1e293b;
+}
+
+.word-doc-layer p,
+.word-doc-layer div {
+  margin: 0;
+  min-height: 3.8cqw;
+}
+
+.word-doc-layer b,
+.word-doc-layer strong {
+  font-weight: 700;
+}
+
+.word-doc-layer ul {
+  list-style-type: disc;
+  padding-left: 3.4cqw;
+  margin: 0.2cqw 0 0.5cqw 0;
+}
+
+.word-doc-layer ol {
+  list-style-type: decimal;
+  padding-left: 3.6cqw;
+  margin: 0.2cqw 0 0.5cqw 0;
+}
+
+.word-doc-layer li {
+  margin: 0;
+  line-height: 1.9;
+}
+
 @media print {
   @page {
     size: A4 portrait;

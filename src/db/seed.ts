@@ -1,11 +1,66 @@
-import type { Notebook, NotebookPage } from '../types';
+import type { MaskingTape, Notebook, NotebookPage } from '../types';
+import { legacyTextBoxesToHtml } from '../utils/docHtmlHelper';
 import { db } from './database';
 
-const SEED_KEY = 'studynote_good_seeded_v2';
+const SEED_KEY = 'studynote_good_seeded_v4';
 let seedPromise: Promise<void> | null = null;
 
+const SAMPLE_PAGE1_HTML = [
+  '<h1>細胞のエネルギーと歴史まとめ</h1>',
+  '<p><span style="color: #64748b;">テキスト（T）でWordのように直接文章を入力し、覚えたい語句にマスキングテープを貼って暗記できます。</span></p>',
+  '<h2>1. 生物基礎：エネルギーと光合成</h2>',
+  '<ul>',
+  '<li>すべての生物が共通して使うエネルギーの通貨： <span style="color: #dc2626; font-weight: 700;">アデノシン三リン酸（ATP）</span></li>',
+  '<li>植物細胞で光エネルギーから有機物を合成する場： <span style="color: #0f172a; font-weight: 700;">葉緑体（二重膜構造）</span></li>',
+  '</ul>',
+  '<h2>2. 日本史：明治維新の改革</h2>',
+  '<ol>',
+  '<li>全国の藩を廃止し中央から府知事・県令を派遣： <span style="color: #2563eb; font-weight: 700;">廃藩置県（1871年）</span></li>',
+  '<li>地価の3%を現金で納めさせた税制改革： <span style="color: #dc2626; font-weight: 700;">地租改正（1873年）</span></li>',
+  '</ol>',
+].join('');
+
+const SAMPLE_PAGE1_TAPES: MaskingTape[] = [
+  {
+    id: 'tape_sample_1',
+    x: 48.3,
+    y: 16.08,
+    width: 22.9,
+    height: 2.25,
+    color: 'red',
+    isRevealed: false,
+  },
+  {
+    id: 'tape_sample_2',
+    x: 51.7,
+    y: 18.76,
+    width: 20.9,
+    height: 2.25,
+    color: 'yellow',
+    isRevealed: false,
+  },
+  {
+    id: 'tape_sample_3',
+    x: 51.0,
+    y: 25.15,
+    width: 18.7,
+    height: 2.25,
+    color: 'blue',
+    isRevealed: false,
+  },
+];
+
+const SAMPLE_PAGE2_HTML = [
+  '<h2>自由まとめページ</h2>',
+  '<p>上部の「テキスト（T）」を選ぶと、このページ全体にそのまま文字を打ち込めます。</p>',
+  '<ul>',
+  '<li>見出し・太字・文字色・箇条書きリストに対応</li>',
+  '<li>文字を選択してワンタップで<b>マスキングテープ（穴埋め）</b>を貼ることもできます</li>',
+  '</ul>',
+].join('');
+
 /**
- * 初回起動時に Goodnotes 風マスキングテープ（黄・赤・青）の使い方がすぐ試せるサンプルノートを1冊作成する
+ * 初回起動時のサンプルノート作成、および既存ノートの旧 textBoxes → docHtml 自動移行を行う
  */
 export function ensureSampleNotebook(): Promise<void> {
   if (seedPromise) return seedPromise;
@@ -13,21 +68,29 @@ export function ensureSampleNotebook(): Promise<void> {
   seedPromise = (async () => {
     const count = await db.notebooks.count();
     if (count > 0) {
-      // 既存の v1 サンプルに 'green' テープが含まれている場合は3色仕様('yellow')へ安全にマイグレーション
       if (localStorage.getItem(SEED_KEY) !== 'true') {
         const allPages = await db.pages.toArray();
         for (const p of allPages) {
-          const hasLegacyColor = p.tapes.some(
-            (t) =>
-              t.color !== 'yellow' && t.color !== 'red' && t.color !== 'blue',
-          );
-          if (hasLegacyColor) {
+          if (p.id === 'pg_welcome_1') {
+            const hasDefaultSampleTapes = p.tapes.some((t) =>
+              t.id.startsWith('tape_sample_'),
+            );
+            if (!p.docHtml || hasDefaultSampleTapes) {
+              await db.pages.update(p.id, {
+                docHtml: p.docHtml || SAMPLE_PAGE1_HTML,
+                textBoxes: [],
+                tapes: SAMPLE_PAGE1_TAPES,
+              });
+            }
+          } else if (p.id === 'pg_welcome_2' && !p.docHtml) {
             await db.pages.update(p.id, {
-              tapes: p.tapes.map((t) =>
-                t.color !== 'yellow' && t.color !== 'red' && t.color !== 'blue'
-                  ? { ...t, color: 'yellow' }
-                  : t,
-              ),
+              docHtml: SAMPLE_PAGE2_HTML,
+              textBoxes: [],
+            });
+          } else if (!p.docHtml && p.textBoxes && p.textBoxes.length > 0) {
+            await db.pages.update(p.id, {
+              docHtml: legacyTextBoxesToHtml(p.textBoxes),
+              textBoxes: [],
             });
           }
         }
@@ -46,7 +109,7 @@ export function ensureSampleNotebook(): Promise<void> {
       folderId: null,
       title: 'はじめての暗記ノート（サンプル）',
       coverColor: '#3b82f6',
-      defaultTemplate: 'grid',
+      defaultTemplate: 'ruled',
       createdAt: now - 1000,
       updatedAt: now,
     };
@@ -55,111 +118,11 @@ export function ensureSampleNotebook(): Promise<void> {
       id: 'pg_welcome_1',
       notebookId: sampleNotebook.id,
       order: 0,
-      template: 'grid',
+      template: 'ruled',
+      docHtml: SAMPLE_PAGE1_HTML,
       strokes: [],
-      textBoxes: [
-        {
-          id: 'tb_sample_title',
-          x: 7,
-          y: 6,
-          width: 86,
-          text: '細胞のエネルギーと歴史重要まとめ',
-          fontSize: 28,
-          color: '#0f172a',
-        },
-        {
-          id: 'tb_sample_guide',
-          x: 7,
-          y: 11.5,
-          width: 86,
-          text: '暗記モード（手のひらアイコン）で色付きテープをタップすると、半透明にめくれて答えを確認できます。',
-          fontSize: 16,
-          color: '#64748b',
-        },
-        {
-          id: 'tb_sample_q1',
-          x: 7,
-          y: 21,
-          width: 86,
-          text: '1. すべての生物が共通して利用する「エネルギーの通貨」と呼ばれる物質',
-          fontSize: 19,
-          color: '#1e293b',
-        },
-        {
-          id: 'tb_sample_a1',
-          x: 11,
-          y: 26,
-          width: 65,
-          text: '答え： アデノシン三リン酸（ATP）',
-          fontSize: 23,
-          color: '#dc2626',
-        },
-        {
-          id: 'tb_sample_q2',
-          x: 7,
-          y: 36,
-          width: 86,
-          text: '2. 植物細胞で光エネルギーを使って有機物を合成する細胞小器官',
-          fontSize: 19,
-          color: '#1e293b',
-        },
-        {
-          id: 'tb_sample_a2',
-          x: 11,
-          y: 41,
-          width: 68,
-          text: '答え： 葉緑体（二重膜・独自DNAをもつ）',
-          fontSize: 23,
-          color: '#0f172a',
-        },
-        {
-          id: 'tb_sample_q3',
-          x: 7,
-          y: 51,
-          width: 86,
-          text: '3. 全国の藩を廃止し中央から府知事・県令を派遣した改革と実施年',
-          fontSize: 19,
-          color: '#1e293b',
-        },
-        {
-          id: 'tb_sample_a3',
-          x: 11,
-          y: 56,
-          width: 65,
-          text: '答え： 廃藩置県（1871年）',
-          fontSize: 23,
-          color: '#2563eb',
-        },
-      ],
-      tapes: [
-        {
-          id: 'tape_sample_1',
-          x: 18,
-          y: 25.4,
-          width: 39,
-          height: 4.2,
-          color: 'red',
-          isRevealed: false,
-        },
-        {
-          id: 'tape_sample_2',
-          x: 18,
-          y: 40.4,
-          width: 49,
-          height: 4.2,
-          color: 'yellow',
-          isRevealed: false,
-        },
-        {
-          id: 'tape_sample_3',
-          x: 18,
-          y: 55.4,
-          width: 34,
-          height: 4.2,
-          color: 'blue',
-          isRevealed: false,
-        },
-      ],
+      textBoxes: [],
+      tapes: SAMPLE_PAGE1_TAPES,
       createdAt: now - 900,
       updatedAt: now - 900,
     };
@@ -168,20 +131,11 @@ export function ensureSampleNotebook(): Promise<void> {
       id: 'pg_welcome_2',
       notebookId: sampleNotebook.id,
       order: 1,
-      template: 'ruled',
+      template: 'grid',
+      docHtml: SAMPLE_PAGE2_HTML,
       strokes: [],
       tapes: [],
-      textBoxes: [
-        {
-          id: 'tb_sample_p2',
-          x: 7,
-          y: 7,
-          width: 86,
-          text: '2ページ目（自由演習ノート）\n上部のツールバーから「ペン」「蛍光ペン」「テキスト(T)」「マスキングテープ」を選んで自由に書き込めます。',
-          fontSize: 18,
-          color: '#64748b',
-        },
-      ],
+      textBoxes: [],
       createdAt: now - 800,
       updatedAt: now - 800,
     };

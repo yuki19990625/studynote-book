@@ -7,6 +7,7 @@ import type {
   PaperTemplate,
   SimpleBackupFile,
 } from '../types';
+import { legacyTextBoxesToHtml } from '../utils/docHtmlHelper';
 
 export class StudyNoteGoodDatabase extends Dexie {
   folders!: Table<Folder, string>;
@@ -101,6 +102,7 @@ export async function createNotebookWithPages(params: {
     order: idx,
     template: p.template,
     backgroundDataUrl: p.backgroundDataUrl,
+    docHtml: '',
     strokes: [],
     tapes: [],
     textBoxes: [],
@@ -214,17 +216,28 @@ export async function importSimpleBackupJson(rawText: string): Promise<{
 
   const folders = Array.isArray(data.folders) ? data.folders : [];
 
+  const normalizedPages: NotebookPage[] = data.pages.map((p) => {
+    if (!p.docHtml && p.textBoxes && p.textBoxes.length > 0) {
+      return {
+        ...p,
+        docHtml: legacyTextBoxesToHtml(p.textBoxes),
+      };
+    }
+    return p;
+  });
+
   await db.transaction(
     'rw',
     [db.folders, db.notebooks, db.pages],
     async () => {
       if (folders.length > 0) await db.folders.bulkPut(folders);
       if (data.notebooks.length > 0) await db.notebooks.bulkPut(data.notebooks);
-      if (data.pages.length > 0) await db.pages.bulkPut(data.pages);
+      if (normalizedPages.length > 0)
+        await db.pages.bulkPut(normalizedPages);
     },
   );
 
-  localStorage.setItem('studynote_good_seeded_v1', 'true');
+  localStorage.setItem('studynote_good_seeded_v4', 'true');
   return {
     notebooksCount: data.notebooks.length,
     foldersCount: folders.length,

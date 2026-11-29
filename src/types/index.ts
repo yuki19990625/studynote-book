@@ -71,8 +71,11 @@ export interface NotebookPage {
   order: number;
   template: PaperTemplate;
   backgroundDataUrl?: string;
+  /** Word風フルページ文書HTML */
+  docHtml?: string;
   strokes: InkStroke[];
   tapes: MaskingTape[];
+  /** 旧バージョン互換用 */
   textBoxes: TextBoxItem[];
   createdAt: number;
   updatedAt: number;
