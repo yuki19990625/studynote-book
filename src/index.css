@@ -8,59 +8,10 @@
   }
 
   body {
+    background-color: #f6f7f9;
     padding-top: env(safe-area-inset-top);
     padding-right: env(safe-area-inset-right);
     padding-bottom: env(safe-area-inset-bottom);
     padding-left: env(safe-area-inset-left);
-  }
-}
-
-@media print {
-  @page {
-    size: A4 portrait;
-    margin: 14mm 12mm;
-  }
-
-  html,
-  body,
-  #root {
-    height: auto !important;
-    min-height: 0 !important;
-    overflow: visible !important;
-    background: #ffffff !important;
-    -webkit-print-color-adjust: exact;
-    print-color-adjust: exact;
-  }
-
-  .no-print {
-    display: none !important;
-  }
-
-  /* 印刷プレビューモーダルが開いている時は背面のアプリシェルを非表示にし、A4シートだけを複数ページ展開可能にする */
-  body:has(#print-modal-backdrop) .app-screen-shell {
-    display: none !important;
-  }
-
-  #print-modal-backdrop {
-    position: static !important;
-    inset: auto !important;
-    overflow: visible !important;
-    background: #ffffff !important;
-    backdrop-filter: none !important;
-    display: block !important;
-  }
-
-  .print-sheet-wrapper {
-    padding: 0 !important;
-    margin: 0 !important;
-  }
-
-  #print-sheet-area {
-    box-shadow: none !important;
-    border: none !important;
-    width: 100% !important;
-    max-width: none !important;
-    padding: 0 !important;
-    margin: 0 !important;
   }
 }
