@@ -123,7 +123,27 @@ export type ActiveAppView =
   | 'today_review'
   | 'weak_sheet'
   | 'quiz'
-  | 'audio_player';
+  | 'audio_player'
+  | 'heatmap'
+  | 'question_list'
+  | 'backup';
+
+/** 内蔵タイマーの動作モード */
+export type StudyTimerMode = 'pomodoro' | 'countdown' | 'stopwatch';
+
+/** 全データJSONバックアップのファイル構造 */
+export interface StudyNoteBackupFile {
+  app: 'StudyNoteBook';
+  version: number;
+  exportedAt: number;
+  data: {
+    subjects: Subject[];
+    notes: Note[];
+    reviewItems: ReviewItemState[];
+    questionMemos: QuestionMemo[];
+    timerLapRecords: TimerLapRecord[];
+  };
+}
 
 /** 忘却曲線（間隔反復）の評価グレード */
 export type ReviewGrade = 'easy' | 'normal' | 'hard';

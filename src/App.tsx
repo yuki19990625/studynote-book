@@ -8,6 +8,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   PencilLine,
+  Printer,
   Zap,
 } from 'lucide-react';
 import {
@@ -33,13 +34,22 @@ import {
   NoteWorkspace,
 } from './features/editor/NoteWorkspace';
 import { BulkControlBar } from './features/memorize/BulkControlBar';
+import { PrintSheetModal } from './features/print/PrintSheetModal';
 import { ScratchpadDrawer } from './features/scratchpad/ScratchpadDrawer';
 import { LeftSidebar } from './features/sidebar/LeftSidebar';
 import { RightPanel } from './features/sidebar/RightPanel';
 import {
+  HeaderTimerPill,
+  TimerAlertBanner,
+} from './features/timer/TimerWidgets';
+import { useStudyTimer } from './features/timer/useStudyTimer';
+import {
   AudioStudyView,
   type AudioScopePreset,
 } from './features/views/AudioStudyView';
+import { BackupSettingsView } from './features/views/BackupSettingsView';
+import { HeatmapDashboardView } from './features/views/HeatmapDashboardView';
+import { QuestionMemoListView } from './features/views/QuestionMemoListView';
 import {
   QuizFlashcardView,
   type QuizScopePreset,
@@ -57,6 +67,7 @@ import type {
   ReviewItemState,
   StudyQuestionItem,
   Subject,
+  TimerLapRecord,
 } from './types';
 import {
   extractNoteMemorizeItems,
@@ -80,7 +91,10 @@ export default function App() {
     kind: 'all',
   });
 
-  // 初回アクセス時もすぐタップ暗記が体験できるようデフォルトは暗記モード（localStorage保持）
+  // 印刷プレビューモーダル状態
+  const [printModalOpen, setPrintModalOpen] = useState(false);
+
+  // 初回アクセス時もすぐタップ暗記が体験できるようデフォルトは暗記モード
   const [isMemorizeMode, setIsMemorizeMode] = useState<boolean>(() => {
     const saved = localStorage.getItem(MODE_STORAGE_KEY);
     return saved ? saved === 'memorize' : true;
@@ -111,6 +125,9 @@ export default function App() {
   const pendingNoteRef = useRef<Note | null>(null);
   const saveTimerRef = useRef<number | null>(null);
 
+  // 常駐内蔵タイマー
+  const studyTimer = useStudyTimer(draftNote?.title);
+
   // 初回デモデータ投入
   useEffect(() => {
     ensureDemoSeedData()
@@ -140,6 +157,12 @@ export default function App() {
 
   const questionMemos = useDexieLiveQuery<QuestionMemo[]>(
     () => db.questionMemos.toArray(),
+    [isReady],
+    [],
+  );
+
+  const timerLapRecords = useDexieLiveQuery<TimerLapRecord[]>(
+    () => db.timerLapRecords.orderBy('recordedAt').reverse().toArray(),
     [isReady],
     [],
   );
@@ -203,7 +226,6 @@ export default function App() {
     });
   }, [dbSelectedNote]);
 
-  // ノート一覧（編集中の draftNote の最新状態も反映して全ビューで即同期）
   const effectiveNotes = useMemo(() => {
     if (!draftNote) return notes;
     return notes.map((n) => (n.id === draftNote.id ? draftNote : n));
@@ -237,6 +259,11 @@ export default function App() {
       return m === 'weak' || m === 'fuzzy';
     }).length;
   }, [allStudyQuestions, reviewById]);
+
+  const unresolvedMemoCount = useMemo(
+    () => questionMemos.filter((m) => !m.resolved).length,
+    [questionMemos],
+  );
 
   const handleSelectNote = useCallback(
     async (nextNoteId: string) => {
@@ -309,7 +336,6 @@ export default function App() {
     [reviewById],
   );
 
-  // 現在ノート内の暗記アイテム・目次・付箋
   const memorizeItems = useMemo(
     () => (draftNote ? extractNoteMemorizeItems(draftNote) : []),
     [draftNote],
@@ -428,7 +454,6 @@ export default function App() {
     setRevealedOverrides({});
   }, []);
 
-  // ノート画面での理解度記録
   const handleRateMastery = useCallback(
     async (itemId: string, nextMastery: MasteryLevel) => {
       if (!draftNote) return;
@@ -442,7 +467,6 @@ export default function App() {
     [draftNote],
   );
 
-  // 演習・復習ビューでの間隔反復グレード記録
   const handleRecordQuestionGrade = useCallback(
     async (item: StudyQuestionItem, grade: ReviewGrade) => {
       await recordSpacedRepetitionReview({
@@ -487,7 +511,7 @@ export default function App() {
 
   // ノート表示時のキーボードショートカット
   useEffect(() => {
-    if (activeView !== 'note') return;
+    if (activeView !== 'note' || printModalOpen) return;
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -560,6 +584,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     activeView,
+    printModalOpen,
     draftNote,
     isMemorizeMode,
     effectiveFocusedItem,
@@ -597,6 +622,13 @@ export default function App() {
       color: data.color,
       examDate: data.examDate,
     });
+  };
+
+  const handleUpdateSubjectExamDate = async (
+    subjectId: string,
+    examDate?: string,
+  ) => {
+    await db.subjects.update(subjectId, { examDate });
   };
 
   const handleDeleteSubject = async (subjectId: string) => {
@@ -674,6 +706,79 @@ export default function App() {
     await db.questionMemos.update(memoId, { resolved });
   };
 
+  // ？疑問リストから指定ノートへ新しい `[? 調べる内容]` 付箋を追加
+  const handleAddMemoToNote = async (noteId: string, memoText: string) => {
+    await flushPendingSave();
+    const target = await db.notes.get(noteId);
+    if (!target) return;
+
+    const clean = memoText.replace(/[\[\]\r\n]/g, ' ').trim();
+    if (!clean) return;
+
+    const tagStr = `[? ${clean}]`;
+    const lastMdIdx = [...target.blocks]
+      .reverse()
+      .findIndex((b) => b.type === 'markdown');
+
+    let nextBlocks = [...target.blocks];
+    if (lastMdIdx !== -1) {
+      const realIdx = target.blocks.length - 1 - lastMdIdx;
+      const blk = nextBlocks[realIdx];
+      if (blk.type === 'markdown') {
+        nextBlocks[realIdx] = {
+          ...blk,
+          content: blk.content.trim()
+            ? `${blk.content}\n${tagStr}`
+            : tagStr,
+        };
+      }
+    } else {
+      nextBlocks = [
+        ...nextBlocks,
+        {
+          id: `blk_${Date.now().toString(36)}_memo`,
+          type: 'markdown',
+          content: tagStr,
+        },
+      ];
+    }
+
+    const updatedNote: Note = {
+      ...target,
+      blocks: nextBlocks,
+      updatedAt: Date.now(),
+    };
+    await saveNoteToDb(updatedNote);
+    if (draftNote?.id === noteId) {
+      setDraftNote(updatedNote);
+    }
+  };
+
+  // ？付箋リストから元ノートの該当箇所へジャンプ＆ハイライト
+  const handleJumpToNoteMemo = async (
+    noteId: string,
+    memoText: string,
+    blockId?: string,
+  ) => {
+    await handleSelectNote(noteId);
+    window.setTimeout(() => {
+      const memoEl = document.querySelector<HTMLElement>(
+        `[data-question-memo="${CSS.escape(memoText)}"]`,
+      );
+      const fallbackEl = blockId
+        ? document.getElementById(`block-${blockId}`)
+        : null;
+      const targetEl = memoEl ?? fallbackEl;
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetEl.classList.add('ring-4', 'ring-amber-400');
+        window.setTimeout(() => {
+          targetEl.classList.remove('ring-4', 'ring-amber-400');
+        }, 2200);
+      }
+    }, 120);
+  };
+
   const currentSubject = subjects.find((s) => s.id === draftNote?.subjectId);
 
   const activeViewTitle: Record<Exclude<ActiveAppView, 'note'>, string> = {
@@ -681,6 +786,9 @@ export default function App() {
     weak_sheet: '「✕・△だけ」直前まとめシート',
     quiz: 'ランダム小テスト（フラッシュカード）',
     audio_player: '音声「聞き流し暗記モード」',
+    heatmap: '試験日カウントダウン ＆ 仕上がりヒートマップ',
+    question_list: '「あとで調べる（？）」付箋リスト',
+    backup: 'JSONバックアップ／復元',
   };
 
   if (!isReady) {
@@ -693,422 +801,420 @@ export default function App() {
   }
 
   return (
-    <div className="h-screen w-full overflow-hidden flex bg-slate-50 text-slate-900">
-      {/* PC用 左サイドバー (幅 >= 1024px) */}
-      <div className="hidden lg:block w-72 shrink-0 h-full no-print">
-        <LeftSidebar
-          subjects={subjects}
-          notes={effectiveNotes}
-          selectedNoteId={selectedNoteId}
-          activeView={activeView}
-          dueReviewCount={dueReviewCount}
-          weakTotalCount={weakTotalCount}
-          onChangeView={handleChangeView}
-          onSelectNote={handleSelectNote}
-          onCreateSubject={handleCreateSubject}
-          onUpdateSubject={handleUpdateSubject}
-          onDeleteSubject={handleDeleteSubject}
-          onCreateNote={handleCreateNote}
-          onDuplicateNote={handleDuplicateNote}
-          onDeleteNote={handleDeleteNote}
-        />
-      </div>
-
-      {/* iPad・モバイル用 左スライドドロワー (幅 < 1024px) */}
-      {leftDrawerOpenMobile && (
-        <div className="fixed inset-0 z-40 lg:hidden flex no-print">
-          <div
-            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
-            onClick={() => setLeftDrawerOpenMobile(false)}
+    <>
+      <div className="app-screen-shell h-screen w-full overflow-hidden flex bg-slate-50 text-slate-900">
+        {/* PC用 左サイドバー (幅 >= 1024px) */}
+        <div className="hidden lg:block w-72 shrink-0 h-full no-print">
+          <LeftSidebar
+            subjects={subjects}
+            notes={effectiveNotes}
+            selectedNoteId={selectedNoteId}
+            activeView={activeView}
+            dueReviewCount={dueReviewCount}
+            weakTotalCount={weakTotalCount}
+            unresolvedMemoCount={unresolvedMemoCount}
+            onChangeView={handleChangeView}
+            onSelectNote={handleSelectNote}
+            onCreateSubject={handleCreateSubject}
+            onUpdateSubject={handleUpdateSubject}
+            onDeleteSubject={handleDeleteSubject}
+            onCreateNote={handleCreateNote}
+            onDuplicateNote={handleDuplicateNote}
+            onDeleteNote={handleDeleteNote}
           />
-          <div className="relative z-10 w-80 max-w-[85vw] h-full shadow-2xl">
-            <LeftSidebar
-              subjects={subjects}
-              notes={effectiveNotes}
-              selectedNoteId={selectedNoteId}
-              activeView={activeView}
-              dueReviewCount={dueReviewCount}
-              weakTotalCount={weakTotalCount}
-              onChangeView={handleChangeView}
-              onSelectNote={handleSelectNote}
-              onCreateSubject={handleCreateSubject}
-              onUpdateSubject={handleUpdateSubject}
-              onDeleteSubject={handleDeleteSubject}
-              onCreateNote={handleCreateNote}
-              onDuplicateNote={handleDuplicateNote}
-              onDeleteNote={handleDeleteNote}
-              onCloseMobileDrawer={() => setLeftDrawerOpenMobile(false)}
-            />
-          </div>
         </div>
-      )}
 
-      {/* 中央メインカラム */}
-      <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
-        {/* トップヘッダーバー */}
-        <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-3 sm:px-5 flex items-center justify-between gap-2 no-print">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={() => setLeftDrawerOpenMobile(true)}
-              className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
-              aria-label="科目・ノート一覧を開く"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-
-            {activeView === 'note' ? (
-              draftNote ? (
-                <div className="flex items-center gap-2 text-sm min-w-0">
-                  <span
-                    className="w-2.5 h-2.5 rounded-full shrink-0"
-                    style={{
-                      backgroundColor: currentSubject?.color ?? '#4f46e5',
-                    }}
-                  />
-                  <span className="text-slate-500 hidden sm:inline truncate max-w-[140px]">
-                    {currentSubject?.name ?? '未分類'}
-                  </span>
-                  <span className="text-slate-300 hidden sm:inline">/</span>
-                  <span className="font-bold text-slate-900 truncate">
-                    {draftNote.title || '無題のノート'}
-                  </span>
-                </div>
-              ) : (
-                <span className="text-sm font-semibold text-slate-500">
-                  StudyNote Book
-                </span>
-              )
-            ) : (
-              <div className="flex items-center gap-2 min-w-0">
-                <button
-                  type="button"
-                  onClick={() => setActiveView('note')}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer shrink-0"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  ノートへ戻る
-                </button>
-                <span className="font-bold text-sm text-slate-900 truncate">
-                  {activeViewTitle[activeView]}
-                </span>
-              </div>
-            )}
+        {/* iPad・モバイル用 左スライドドロワー (幅 < 1024px) */}
+        {leftDrawerOpenMobile && (
+          <div className="fixed inset-0 z-40 lg:hidden flex no-print">
+            <div
+              className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
+              onClick={() => setLeftDrawerOpenMobile(false)}
+            />
+            <div className="relative z-10 w-80 max-w-[85vw] h-full shadow-2xl">
+              <LeftSidebar
+                subjects={subjects}
+                notes={effectiveNotes}
+                selectedNoteId={selectedNoteId}
+                activeView={activeView}
+                dueReviewCount={dueReviewCount}
+                weakTotalCount={weakTotalCount}
+                unresolvedMemoCount={unresolvedMemoCount}
+                onChangeView={handleChangeView}
+                onSelectNote={handleSelectNote}
+                onCreateSubject={handleCreateSubject}
+                onUpdateSubject={handleUpdateSubject}
+                onDeleteSubject={handleDeleteSubject}
+                onCreateNote={handleCreateNote}
+                onDuplicateNote={handleDuplicateNote}
+                onDeleteNote={handleDeleteNote}
+                onCloseMobileDrawer={() => setLeftDrawerOpenMobile(false)}
+              />
+            </div>
           </div>
-
-          {/* 右側コントロール */}
-          {activeView === 'note' ? (
-            <div className="flex items-center gap-2 shrink-0">
-              {draftNote && (
-                <>
-                  <span className="hidden sm:inline-flex items-center gap-1 text-xs text-slate-400 mr-1">
-                    {saveStatus === 'saving' ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />
-                        <span>保存中…</span>
-                      </>
-                    ) : (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-500" />
-                        <span>自動保存済み</span>
-                      </>
-                    )}
-                  </span>
-
-                  {/* 開いているノートからワンクリックで小テスト／聞き流しを起動 */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQuizScope({ kind: 'note', noteId: draftNote.id });
-                      void handleChangeView('quiz');
-                    }}
-                    title="このノートからランダム小テストを出題"
-                    className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold cursor-pointer"
-                  >
-                    <Zap className="w-3.5 h-3.5 text-amber-600" />
-                    小テスト
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAudioScope({ kind: 'note', noteId: draftNote.id });
-                      void handleChangeView('audio_player');
-                    }}
-                    title="このノートを音声聞き流し再生"
-                    className="hidden xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-bold cursor-pointer"
-                  >
-                    <Headphones className="w-3.5 h-3.5 text-violet-600" />
-                    聞き流し
-                  </button>
-                </>
-              )}
-
-              {/* 編集モード ⇔ 暗記モード（編集ロック）常設切替ボタン */}
-              <div className="inline-flex items-center rounded-xl bg-slate-100 p-1 border border-slate-200">
-                <button
-                  type="button"
-                  onClick={() => handleToggleMode(false)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    !isMemorizeMode
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  <PencilLine className="w-3.5 h-3.5" />
-                  <span>編集モード</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleToggleMode(true)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    isMemorizeMode
-                      ? 'bg-indigo-600 text-white shadow-xs'
-                      : 'text-slate-500 hover:text-slate-800'
-                  }`}
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>暗記モード（ロック）</span>
-                </button>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setRightPanelOpenDesktop((v) => !v)}
-                className="hidden lg:inline-flex p-2 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 cursor-pointer"
-                title={
-                  rightPanelOpenDesktop
-                    ? '右パネルを閉じる'
-                    : '右パネル（達成率・目次）を開く'
-                }
-              >
-                {rightPanelOpenDesktop ? (
-                  <PanelRightClose className="w-5 h-5" />
-                ) : (
-                  <PanelRightOpen className="w-5 h-5" />
-                )}
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setRightDrawerOpenMobile(true)}
-                className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
-                aria-label="達成率・目次パネルを開く"
-              >
-                <PanelRightOpen className="w-5 h-5" />
-              </button>
-            </div>
-          ) : (
-            <div className="hidden sm:flex items-center gap-1.5 text-xs shrink-0">
-              <button
-                type="button"
-                onClick={() => setActiveView('today_review')}
-                className={`px-2.5 py-1.5 rounded-lg font-semibold whitespace-nowrap cursor-pointer ${
-                  activeView === 'today_review'
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                今日の復習
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveView('weak_sheet')}
-                className={`px-2.5 py-1.5 rounded-lg font-semibold whitespace-nowrap cursor-pointer ${
-                  activeView === 'weak_sheet'
-                    ? 'bg-rose-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                弱点シート
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveView('quiz')}
-                className={`px-2.5 py-1.5 rounded-lg font-semibold whitespace-nowrap cursor-pointer ${
-                  activeView === 'quiz'
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                小テスト
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveView('audio_player')}
-                className={`px-2.5 py-1.5 rounded-lg font-semibold whitespace-nowrap cursor-pointer ${
-                  activeView === 'audio_player'
-                    ? 'bg-violet-600 text-white'
-                    : 'text-slate-600 hover:bg-slate-100'
-                }`}
-              >
-                聞き流し
-              </button>
-            </div>
-          )}
-        </header>
-
-        {/* 一括コントロールバー（ノートビュー時のみ表示） */}
-        {activeView === 'note' && draftNote && (
-          <BulkControlBar
-            isMemorizeMode={isMemorizeMode}
-            totalItemsCount={memorizeItems.length}
-            weakOrFuzzyCount={weakOrFuzzyCount}
-            colorFilter={colorFilter}
-            weakOnlyFilter={weakOnlyFilter}
-            onHideAll={handleHideAll}
-            onShowAll={handleShowAll}
-            onChangeColorFilter={handleChangeColorFilter}
-            onToggleWeakOnly={handleToggleWeakOnly}
-            focusedItem={effectiveFocusedItem}
-            focusedIndex={focusedIndex}
-            focusedMastery={
-              effectiveFocusedItem
-                ? getMastery(effectiveFocusedItem.itemId)
-                : 'unrated'
-            }
-            focusedReviewState={
-              effectiveFocusedItem
-                ? reviewById.get(effectiveFocusedItem.itemId)
-                : undefined
-            }
-            onStepFocus={handleStepFocus}
-            onToggleFocusedReveal={() => {
-              if (effectiveFocusedItem) {
-                setFocusedItemId(effectiveFocusedItem.itemId);
-                handleToggleItem(
-                  effectiveFocusedItem.itemId,
-                  effectiveFocusedItem.color,
-                );
-              }
-            }}
-            onRateFocused={(next) => {
-              if (effectiveFocusedItem) {
-                setFocusedItemId(effectiveFocusedItem.itemId);
-                void handleRateMastery(effectiveFocusedItem.itemId, next);
-              }
-            }}
-          />
         )}
 
-        {/* メインスクロール領域 */}
-        <main className="flex-1 overflow-y-auto">
-          {activeView === 'today_review' && (
-            <TodayReviewView
-              allQuestions={allStudyQuestions}
-              reviewItems={reviewItems}
-              onRecordGrade={handleRecordQuestionGrade}
-              onOpenNote={(noteId) => void handleSelectNote(noteId)}
-            />
-          )}
+        {/* 中央メインカラム */}
+        <div className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
+          {/* トップヘッダーバー */}
+          <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-3 sm:px-5 flex items-center justify-between gap-2 no-print">
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setLeftDrawerOpenMobile(true)}
+                className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer shrink-0"
+                aria-label="科目・ノート一覧を開く"
+              >
+                <Menu className="w-5 h-5" />
+              </button>
 
-          {activeView === 'weak_sheet' && (
-            <WeakSummaryView
-              allQuestions={allStudyQuestions}
-              subjects={subjects}
-              reviewItems={reviewItems}
-              onRecordGrade={handleRecordQuestionGrade}
-              onOpenNote={(noteId) => void handleSelectNote(noteId)}
-              onStartWeakQuiz={(subjId) => {
-                setQuizScope({ kind: 'weak', subjectId: subjId });
-                setActiveView('quiz');
-              }}
-              onStartWeakAudio={(subjId) => {
-                setAudioScope({ kind: 'weak', subjectId: subjId });
-                setActiveView('audio_player');
-              }}
-            />
-          )}
-
-          {activeView === 'quiz' && (
-            <QuizFlashcardView
-              allQuestions={allStudyQuestions}
-              notes={effectiveNotes}
-              subjects={subjects}
-              reviewItems={reviewItems}
-              initialScope={quizScope}
-              onRecordGrade={handleRecordQuestionGrade}
-            />
-          )}
-
-          {activeView === 'audio_player' && (
-            <AudioStudyView
-              allQuestions={allStudyQuestions}
-              notes={effectiveNotes}
-              subjects={subjects}
-              reviewItems={reviewItems}
-              initialScope={audioScope}
-            />
-          )}
-
-          {activeView === 'note' &&
-            (draftNote ? (
-              <NoteWorkspace
-                note={draftNote}
-                subjects={subjects}
-                isMemorizeMode={isMemorizeMode}
-                activeMaskColor={activeMaskColor}
-                autoFocusQaBlockId={autoFocusQaBlockId}
-                onClearAutoFocusQa={() => setAutoFocusQaBlockId(null)}
-                onChangeActiveMaskColor={setActiveMaskColor}
-                onUpdateNote={handleUpdateNote}
-                onResetBlockReveals={handleResetBlockReveals}
-                focusedItemId={effectiveFocusedItem?.itemId ?? focusedItemId}
-                getMastery={getMastery}
-                isItemHidden={isItemHidden}
-                onToggleItem={handleToggleItem}
-                onFocusItem={setFocusedItemId}
-                onRateMastery={handleRateMastery}
-              />
-            ) : (
-              <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-4">
-                <p className="text-slate-500 text-sm">
-                  左サイドバーからノートを選択するか、新しい科目・ノートを作成してください。
-                </p>
-                {subjects.length > 0 && (
+              {activeView === 'note' ? (
+                draftNote ? (
+                  <div className="flex items-center gap-2 text-sm min-w-0">
+                    <span
+                      className="w-2.5 h-2.5 rounded-full shrink-0"
+                      style={{
+                        backgroundColor: currentSubject?.color ?? '#4f46e5',
+                      }}
+                    />
+                    <span className="text-slate-500 hidden md:inline truncate max-w-[120px]">
+                      {currentSubject?.name ?? '未分類'}
+                    </span>
+                    <span className="text-slate-300 hidden md:inline">/</span>
+                    <span className="font-bold text-slate-900 truncate">
+                      {draftNote.title || '無題のノート'}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-sm font-semibold text-slate-500">
+                    StudyNote Book
+                  </span>
+                )
+              ) : (
+                <div className="flex items-center gap-2 min-w-0">
                   <button
                     type="button"
-                    onClick={() => handleCreateNote(subjects[0].id)}
-                    className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
+                    onClick={() => setActiveView('note')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer shrink-0 whitespace-nowrap"
                   >
-                    ＋ 新しいノートを作成
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    ノートへ戻る
                   </button>
-                )}
-              </div>
-            ))}
-        </main>
-      </div>
+                  <span className="font-bold text-sm text-slate-900 truncate">
+                    {activeViewTitle[activeView]}
+                  </span>
+                </div>
+              )}
+            </div>
 
-      {/* PC用 右パネル (ノート表示時のみ 幅 >= 1024px) */}
-      {activeView === 'note' && rightPanelOpenDesktop && (
-        <div className="hidden lg:block w-80 shrink-0 h-full no-print">
-          <RightPanel
-            memorizeItems={memorizeItems}
-            getMastery={getMastery}
-            outline={outline}
-            questionMemos={currentNoteMemos}
-            onToggleMemoResolved={handleToggleMemoResolved}
-            isMemorizeMode={isMemorizeMode}
-            colorFilter={colorFilter}
-            weakOnlyFilter={weakOnlyFilter}
-            onHideAll={handleHideAll}
-            onShowAll={handleShowAll}
-            onChangeColorFilter={handleChangeColorFilter}
-            onToggleWeakOnly={handleToggleWeakOnly}
-            onClosePanel={() => setRightPanelOpenDesktop(false)}
+            {/* 右側コントロール（常駐タイマーピル ＋ 画面別アクション） */}
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <HeaderTimerPill
+                timer={studyTimer}
+                currentNoteId={draftNote?.id}
+                currentNoteTitle={draftNote?.title}
+                lapRecords={timerLapRecords}
+              />
+
+              {activeView === 'note' ? (
+                <>
+                  {draftNote && (
+                    <>
+                      <span className="hidden xl:inline-flex items-center gap-1 text-xs text-slate-400">
+                        {saveStatus === 'saving' ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />
+                            <span>保存中</span>
+                          </>
+                        ) : (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-emerald-500" />
+                            <span>保存済</span>
+                          </>
+                        )}
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuizScope({ kind: 'note', noteId: draftNote.id });
+                          void handleChangeView('quiz');
+                        }}
+                        title="このノートからランダム小テストを出題"
+                        className="hidden 2xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        <Zap className="w-3.5 h-3.5 text-amber-600" />
+                        小テスト
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAudioScope({ kind: 'note', noteId: draftNote.id });
+                          void handleChangeView('audio_player');
+                        }}
+                        title="このノートを音声聞き流し再生"
+                        className="hidden 2xl:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        <Headphones className="w-3.5 h-3.5 text-violet-600" />
+                        聞き流し
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setPrintModalOpen(true)}
+                        title="穴埋めテスト用紙・解答プリントとして印刷／PDF出力"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-indigo-600" />
+                        <span className="hidden sm:inline">印刷/PDF</span>
+                      </button>
+                    </>
+                  )}
+
+                  {/* 編集モード ⇔ 暗記モード（編集ロック）常設切替ボタン */}
+                  <div className="inline-flex items-center rounded-xl bg-slate-100 p-1 border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleMode(false)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                        !isMemorizeMode
+                          ? 'bg-white text-slate-900 shadow-xs'
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <PencilLine className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">編集モード</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleToggleMode(true)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                        isMemorizeMode
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-slate-500 hover:text-slate-800'
+                      }`}
+                    >
+                      <Lock className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">暗記モード</span>
+                    </button>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setRightPanelOpenDesktop((v) => !v)}
+                    className="hidden lg:inline-flex p-2 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 cursor-pointer"
+                    title={
+                      rightPanelOpenDesktop
+                        ? '右パネルを閉じる'
+                        : '右パネル（タイマー・達成率・目次）を開く'
+                    }
+                  >
+                    {rightPanelOpenDesktop ? (
+                      <PanelRightClose className="w-5 h-5" />
+                    ) : (
+                      <PanelRightOpen className="w-5 h-5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setRightDrawerOpenMobile(true)}
+                    className="lg:hidden p-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+                    aria-label="タイマー・達成率・目次パネルを開く"
+                  >
+                    <PanelRightOpen className="w-5 h-5" />
+                  </button>
+                </>
+              ) : null}
+            </div>
+          </header>
+
+          {/* タイマー完了アラートバナー */}
+          <TimerAlertBanner
+            message={studyTimer.alertMessage}
+            onDismiss={studyTimer.dismissAlert}
           />
+
+          {/* 一括コントロールバー（ノートビュー時のみ表示） */}
+          {activeView === 'note' && draftNote && (
+            <BulkControlBar
+              isMemorizeMode={isMemorizeMode}
+              totalItemsCount={memorizeItems.length}
+              weakOrFuzzyCount={weakOrFuzzyCount}
+              colorFilter={colorFilter}
+              weakOnlyFilter={weakOnlyFilter}
+              onHideAll={handleHideAll}
+              onShowAll={handleShowAll}
+              onChangeColorFilter={handleChangeColorFilter}
+              onToggleWeakOnly={handleToggleWeakOnly}
+              focusedItem={effectiveFocusedItem}
+              focusedIndex={focusedIndex}
+              focusedMastery={
+                effectiveFocusedItem
+                  ? getMastery(effectiveFocusedItem.itemId)
+                  : 'unrated'
+              }
+              focusedReviewState={
+                effectiveFocusedItem
+                  ? reviewById.get(effectiveFocusedItem.itemId)
+                  : undefined
+              }
+              onStepFocus={handleStepFocus}
+              onToggleFocusedReveal={() => {
+                if (effectiveFocusedItem) {
+                  setFocusedItemId(effectiveFocusedItem.itemId);
+                  handleToggleItem(
+                    effectiveFocusedItem.itemId,
+                    effectiveFocusedItem.color,
+                  );
+                }
+              }}
+              onRateFocused={(next) => {
+                if (effectiveFocusedItem) {
+                  setFocusedItemId(effectiveFocusedItem.itemId);
+                  void handleRateMastery(effectiveFocusedItem.itemId, next);
+                }
+              }}
+            />
+          )}
+
+          {/* メインスクロール領域 */}
+          <main className="flex-1 overflow-y-auto">
+            {activeView === 'today_review' && (
+              <TodayReviewView
+                allQuestions={allStudyQuestions}
+                reviewItems={reviewItems}
+                onRecordGrade={handleRecordQuestionGrade}
+                onOpenNote={(noteId) => void handleSelectNote(noteId)}
+              />
+            )}
+
+            {activeView === 'weak_sheet' && (
+              <WeakSummaryView
+                allQuestions={allStudyQuestions}
+                subjects={subjects}
+                reviewItems={reviewItems}
+                onRecordGrade={handleRecordQuestionGrade}
+                onOpenNote={(noteId) => void handleSelectNote(noteId)}
+                onStartWeakQuiz={(subjId) => {
+                  setQuizScope({ kind: 'weak', subjectId: subjId });
+                  setActiveView('quiz');
+                }}
+                onStartWeakAudio={(subjId) => {
+                  setAudioScope({ kind: 'weak', subjectId: subjId });
+                  setActiveView('audio_player');
+                }}
+              />
+            )}
+
+            {activeView === 'quiz' && (
+              <QuizFlashcardView
+                allQuestions={allStudyQuestions}
+                notes={effectiveNotes}
+                subjects={subjects}
+                reviewItems={reviewItems}
+                initialScope={quizScope}
+                onRecordGrade={handleRecordQuestionGrade}
+              />
+            )}
+
+            {activeView === 'audio_player' && (
+              <AudioStudyView
+                allQuestions={allStudyQuestions}
+                notes={effectiveNotes}
+                subjects={subjects}
+                reviewItems={reviewItems}
+                initialScope={audioScope}
+              />
+            )}
+
+            {activeView === 'heatmap' && (
+              <HeatmapDashboardView
+                subjects={subjects}
+                notes={effectiveNotes}
+                reviewItems={reviewItems}
+                onUpdateSubjectExamDate={handleUpdateSubjectExamDate}
+                onOpenNote={(noteId) => void handleSelectNote(noteId)}
+                onStartNoteQuiz={(noteId) => {
+                  setQuizScope({ kind: 'note', noteId });
+                  setActiveView('quiz');
+                }}
+              />
+            )}
+
+            {activeView === 'question_list' && (
+              <QuestionMemoListView
+                questionMemos={questionMemos}
+                notes={effectiveNotes}
+                subjects={subjects}
+                onToggleResolved={handleToggleMemoResolved}
+                onAddMemoToNote={handleAddMemoToNote}
+                onJumpToNoteMemo={(noteId, text, blockId) =>
+                  void handleJumpToNoteMemo(noteId, text, blockId)
+                }
+              />
+            )}
+
+            {activeView === 'backup' && (
+              <BackupSettingsView
+                counts={{
+                  subjects: subjects.length,
+                  notes: effectiveNotes.length,
+                  reviewItems: reviewItems.length,
+                  questionMemos: questionMemos.length,
+                  timerLaps: timerLapRecords.length,
+                }}
+              />
+            )}
+
+            {activeView === 'note' &&
+              (draftNote ? (
+                <NoteWorkspace
+                  note={draftNote}
+                  subjects={subjects}
+                  isMemorizeMode={isMemorizeMode}
+                  activeMaskColor={activeMaskColor}
+                  autoFocusQaBlockId={autoFocusQaBlockId}
+                  onClearAutoFocusQa={() => setAutoFocusQaBlockId(null)}
+                  onChangeActiveMaskColor={setActiveMaskColor}
+                  onUpdateNote={handleUpdateNote}
+                  onResetBlockReveals={handleResetBlockReveals}
+                  focusedItemId={effectiveFocusedItem?.itemId ?? focusedItemId}
+                  getMastery={getMastery}
+                  isItemHidden={isItemHidden}
+                  onToggleItem={handleToggleItem}
+                  onFocusItem={setFocusedItemId}
+                  onRateMastery={handleRateMastery}
+                />
+              ) : (
+                <div className="h-full flex flex-col items-center justify-center p-8 text-center space-y-4">
+                  <p className="text-slate-500 text-sm">
+                    左サイドバーからノートを選択するか、新しい科目・ノートを作成してください。
+                  </p>
+                  {subjects.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => handleCreateNote(subjects[0].id)}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
+                    >
+                      ＋ 新しいノートを作成
+                    </button>
+                  )}
+                </div>
+              ))}
+          </main>
         </div>
-      )}
 
-      {/* iPad・モバイル用 右スライドドロワー (幅 < 1024px) */}
-      {activeView === 'note' && rightDrawerOpenMobile && (
-        <div className="fixed inset-0 z-40 lg:hidden flex justify-end no-print">
-          <div
-            className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
-            onClick={() => setRightDrawerOpenMobile(false)}
-          />
-          <div className="relative z-10 w-80 max-w-[85vw] h-full shadow-2xl">
+        {/* PC用 右パネル (ノート表示時のみ 幅 >= 1024px) */}
+        {activeView === 'note' && rightPanelOpenDesktop && (
+          <div className="hidden lg:block w-80 shrink-0 h-full no-print">
             <RightPanel
+              timer={studyTimer}
+              currentNoteId={draftNote?.id}
+              currentNoteTitle={draftNote?.title}
+              lapRecords={timerLapRecords}
+              onOpenPrintModal={() => setPrintModalOpen(true)}
               memorizeItems={memorizeItems}
               getMastery={getMastery}
               outline={outline}
@@ -1121,18 +1227,63 @@ export default function App() {
               onShowAll={handleShowAll}
               onChangeColorFilter={handleChangeColorFilter}
               onToggleWeakOnly={handleToggleWeakOnly}
-              onClosePanel={() => setRightDrawerOpenMobile(false)}
+              onClosePanel={() => setRightPanelOpenDesktop(false)}
             />
           </div>
-        </div>
-      )}
+        )}
 
-      {/* iPad用一時スクラッチパッド（小テスト中や復習中も含めどの画面からでも利用可能！） */}
-      <ScratchpadDrawer
-        isOpen={scratchpadOpen}
-        onOpen={() => setScratchpadOpen(true)}
-        onClose={() => setScratchpadOpen(false)}
-      />
-    </div>
+        {/* iPad・モバイル用 右スライドドロワー (幅 < 1024px) */}
+        {activeView === 'note' && rightDrawerOpenMobile && (
+          <div className="fixed inset-0 z-40 lg:hidden flex justify-end no-print">
+            <div
+              className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs"
+              onClick={() => setRightDrawerOpenMobile(false)}
+            />
+            <div className="relative z-10 w-80 max-w-[85vw] h-full shadow-2xl">
+              <RightPanel
+                timer={studyTimer}
+                currentNoteId={draftNote?.id}
+                currentNoteTitle={draftNote?.title}
+                lapRecords={timerLapRecords}
+                onOpenPrintModal={() => {
+                  setRightDrawerOpenMobile(false);
+                  setPrintModalOpen(true);
+                }}
+                memorizeItems={memorizeItems}
+                getMastery={getMastery}
+                outline={outline}
+                questionMemos={currentNoteMemos}
+                onToggleMemoResolved={handleToggleMemoResolved}
+                isMemorizeMode={isMemorizeMode}
+                colorFilter={colorFilter}
+                weakOnlyFilter={weakOnlyFilter}
+                onHideAll={handleHideAll}
+                onShowAll={handleShowAll}
+                onChangeColorFilter={handleChangeColorFilter}
+                onToggleWeakOnly={handleToggleWeakOnly}
+                onClosePanel={() => setRightDrawerOpenMobile(false)}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* iPad用一時スクラッチパッド */}
+        <ScratchpadDrawer
+          isOpen={scratchpadOpen}
+          onOpen={() => setScratchpadOpen(true)}
+          onClose={() => setScratchpadOpen(false)}
+        />
+      </div>
+
+      {/* 穴埋めテスト用紙・解答用紙 印刷／PDF出力プレビューモーダル */}
+      {draftNote && (
+        <PrintSheetModal
+          isOpen={printModalOpen}
+          note={draftNote}
+          subject={currentSubject}
+          onClose={() => setPrintModalOpen(false)}
+        />
+      )}
+    </>
   );
 }

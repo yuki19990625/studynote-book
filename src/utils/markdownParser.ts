@@ -318,35 +318,44 @@ export function extractNoteOutline(note: Note): OutlineHeading[] {
 }
 
 /**
- * ノート内の `[? 調べる内容]` 付箋テキストを重複なしで抽出する
+ * ノート内の `[? 調べる内容]` 付箋テキストと最初に出現する blockId を抽出する
  */
-export function extractQuestionMemoTexts(note: Note): string[] {
-  const found: string[] = [];
+export function extractQuestionMemosWithBlock(
+  note: Note,
+): Array<{ text: string; blockId: string }> {
+  const found: Array<{ text: string; blockId: string }> = [];
   const seen = new Set<string>();
   const memoRegex = /\[\?\s*([^\]\n]+?)\]/g;
 
-  const scan = (src: string) => {
+  const scan = (src: string, blockId: string) => {
     let m: RegExpExecArray | null;
     memoRegex.lastIndex = 0;
     while ((m = memoRegex.exec(src)) !== null) {
       const text = m[1].trim();
       if (text && !seen.has(text)) {
         seen.add(text);
-        found.push(text);
+        found.push({ text, blockId });
       }
     }
   };
 
   for (const block of note.blocks) {
     if (block.type === 'markdown') {
-      scan(block.content);
+      scan(block.content, block.id);
     } else if (block.type === 'toggle_qa') {
-      scan(block.question);
-      scan(block.answer);
+      scan(block.question, block.id);
+      scan(block.answer, block.id);
     }
   }
 
   return found;
+}
+
+/**
+ * ノート内の `[? 調べる内容]` 付箋テキストを重複なしで抽出する
+ */
+export function extractQuestionMemoTexts(note: Note): string[] {
+  return extractQuestionMemosWithBlock(note).map((item) => item.text);
 }
 
 /**

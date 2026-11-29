@@ -1,15 +1,18 @@
 import {
+  BarChart3,
   BellRing,
   BookOpen,
   CalendarClock,
   ChevronDown,
   ChevronRight,
   Copy,
+  Database,
   FilePlus2,
   FileText,
   Flame,
   FolderPlus,
   Headphones,
+  HelpCircle,
   Pencil,
   Search,
   Tag,
@@ -29,6 +32,7 @@ interface LeftSidebarProps {
   activeView: ActiveAppView;
   dueReviewCount: number;
   weakTotalCount: number;
+  unresolvedMemoCount: number;
   onChangeView: (view: ActiveAppView) => void;
   onSelectNote: (noteId: string) => void;
   onCreateSubject: (data: {
@@ -76,6 +80,7 @@ export function LeftSidebar({
   activeView,
   dueReviewCount,
   weakTotalCount,
+  unresolvedMemoCount,
   onChangeView,
   onSelectNote,
   onCreateSubject,
@@ -254,6 +259,59 @@ export function LeftSidebar({
           {weakTotalCount > 0 && (
             <span className="px-1.5 py-0.2 rounded-full text-[10px] font-bold bg-slate-800 text-rose-300 border border-rose-500/30">
               {weakTotalCount}
+            </span>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onChangeView('heatmap');
+            onCloseMobileDrawer?.();
+          }}
+          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            activeView === 'heatmap'
+              ? 'bg-emerald-600 text-white'
+              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2">
+            <BarChart3 className="w-3.5 h-3.5 text-emerald-400" />
+            <span>仕上がりヒートマップ</span>
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            onChangeView('question_list');
+            onCloseMobileDrawer?.();
+          }}
+          className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            activeView === 'question_list'
+              ? 'bg-amber-500 text-slate-950 font-bold'
+              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+          }`}
+        >
+          <span className="inline-flex items-center gap-2">
+            <HelpCircle
+              className={`w-3.5 h-3.5 ${
+                activeView === 'question_list'
+                  ? 'text-slate-900'
+                  : 'text-amber-400'
+              }`}
+            />
+            <span>？疑問リスト（付箋）</span>
+          </span>
+          {unresolvedMemoCount > 0 && (
+            <span
+              className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
+                activeView === 'question_list'
+                  ? 'bg-slate-900 text-amber-300'
+                  : 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
+              }`}
+            >
+              {unresolvedMemoCount}
             </span>
           )}
         </button>
@@ -767,6 +825,25 @@ export function LeftSidebar({
             </div>
           </>
         )}
+      </div>
+
+      {/* フッター：JSONバックアップ／復元 */}
+      <div className="p-2.5 border-t border-slate-800 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            onChangeView('backup');
+            onCloseMobileDrawer?.();
+          }}
+          className={`w-full flex items-center justify-center gap-2 px-3 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+            activeView === 'backup'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'bg-slate-800/80 hover:bg-slate-800 text-slate-300 hover:text-white border border-slate-700/80'
+          }`}
+        >
+          <Database className="w-3.5 h-3.5 text-indigo-400" />
+          <span>JSONバックアップ／復元</span>
+        </button>
       </div>
     </aside>
   );

@@ -4,6 +4,7 @@ import {
   HelpCircle,
   Keyboard,
   ListTree,
+  Printer,
   SlidersHorizontal,
   Square,
   X,
@@ -14,9 +15,17 @@ import type {
   MemorizeItemDescriptor,
   OutlineHeading,
   QuestionMemo,
+  TimerLapRecord,
 } from '../../types';
+import { TimerPanelSection } from '../timer/TimerWidgets';
+import type { StudyTimerController } from '../timer/useStudyTimer';
 
 interface RightPanelProps {
+  timer: StudyTimerController;
+  currentNoteId?: string;
+  currentNoteTitle?: string;
+  lapRecords: TimerLapRecord[];
+  onOpenPrintModal: () => void;
   memorizeItems: MemorizeItemDescriptor[];
   getMastery: (itemId: string) => MasteryLevel;
   outline: OutlineHeading[];
@@ -33,6 +42,11 @@ interface RightPanelProps {
 }
 
 export function RightPanel({
+  timer,
+  currentNoteId,
+  currentNoteTitle,
+  lapRecords,
+  onOpenPrintModal,
   memorizeItems,
   getMastery,
   outline,
@@ -101,6 +115,14 @@ export function RightPanel({
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-5">
+        {/* 0. 常駐内蔵タイマー（ポモドーロ／試験計測／周回ストップウォッチ） */}
+        <TimerPanelSection
+          timer={timer}
+          currentNoteId={currentNoteId}
+          currentNoteTitle={currentNoteTitle}
+          lapRecords={lapRecords}
+        />
+
         {/* 1. ノートの暗記達成率 */}
         <section className="rounded-2xl bg-slate-50 border border-slate-200/90 p-4 space-y-3">
           <div className="flex items-center justify-between">
@@ -237,6 +259,15 @@ export function RightPanel({
               }`}
             >
               ✕・△だけ隠す（弱点集中）
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenPrintModal}
+              className="w-full py-1.5 px-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              テスト用紙 印刷／PDF出力
             </button>
           </div>
         </section>

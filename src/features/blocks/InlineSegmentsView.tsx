@@ -53,7 +53,8 @@ export function InlineSegmentsView({
           return (
             <span
               key={idx}
-              className="inline-flex items-center gap-1.5 my-1 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-medium shadow-2xs"
+              data-question-memo={seg.text}
+              className="inline-flex items-center gap-1.5 my-1 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs font-medium shadow-2xs transition-all"
             >
               <HelpCircle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
               <span>あとで調べる：{seg.text}</span>
