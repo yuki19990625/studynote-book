@@ -23,7 +23,6 @@ import {
   type TapeColor,
   type TapePrintMode,
   type TextBoxItem,
-  type TextInputMode,
 } from '../../types';
 import { sanitizeDocHtml } from '../../utils/docHtmlHelper';
 
@@ -289,7 +288,6 @@ export interface PageSheetCanvasProps {
   highlighterColor: string;
   highlighterWidth: number;
   tapeColor: TapeColor;
-  textInputMode: TextInputMode;
   textBoxDefaultColor: string;
   textBoxDefaultSize: number;
   requestedFocusTextBoxId?: string | null;
@@ -729,7 +727,6 @@ export function PageSheetCanvas({
   highlighterColor,
   highlighterWidth,
   tapeColor,
-  textInputMode,
   textBoxDefaultColor,
   textBoxDefaultSize,
   requestedFocusTextBoxId,
@@ -775,10 +772,10 @@ export function PageSheetCanvas({
   const effectiveTapes = liveTapes ?? page.tapes;
   const effectiveTextBoxes = liveTextBoxes ?? page.textBoxes;
 
-  const isDocTextEditable =
-    activeTool === 'text' && textInputMode === 'doc' && !printMode;
-  const isBoxTextEditable =
-    activeTool === 'text' && textInputMode === 'box' && !printMode;
+  const isTextTool = activeTool === 'text' && !printMode;
+  const hasBackgroundMedia = Boolean(page.backgroundDataUrl);
+  const isDocTextEditable = isTextTool && !hasBackgroundMedia;
+  const isBoxTextEditable = isTextTool;
   const isPdfTextSelectable =
     activeTool === 'view' &&
     !printMode &&
@@ -906,12 +903,12 @@ export function PageSheetCanvas({
   // ツール切替時に選択枠をクリア
   useEffect(() => {
     if (activeTool !== 'tape') setSelectedTapeId(null);
-    if (activeTool !== 'text' || textInputMode !== 'box') {
+    if (activeTool !== 'text') {
       setSelectedTextBoxId(null);
       setAutoFocusTextBoxId(null);
     }
     setEraserCursor(null);
-  }, [activeTool, textInputMode]);
+  }, [activeTool]);
 
   // ツールバーからの「＋ ボックス挿入」要求時に該当テキストボックスを選択状態にする
   useEffect(() => {
@@ -1035,6 +1032,7 @@ export function PageSheetCanvas({
   };
 
   const handleEditorFocus = () => {
+    setSelectedTextBoxId(null);
     onFocusPage?.(page.id);
     try {
       document.execCommand('defaultParagraphSeparator', false, 'p');
@@ -1279,8 +1277,8 @@ export function PageSheetCanvas({
   const handleSheetPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
-    // 自由配置テキストボックスモード時の新規配置（任意位置タップ）
-    if (isBoxTextEditable) {
+    // 背景画像・PDFページ上でテキストツールを選んでいるときは、空き箇所タップで直接テキストボックスを配置
+    if (isTextTool && hasBackgroundMedia) {
       if (e.pointerType === 'touch' && fingerScrollOnly) return;
       const pos = clientToPct(e.clientX, e.clientY);
       if (!pos) return;
@@ -1306,7 +1304,7 @@ export function PageSheetCanvas({
       return;
     }
 
-    // 暗記モードおよびページ入力モードではシート側のドラッグ処理を動かさない（ネイティブ選択や誤操作防止）
+    // 暗記モードおよび通常ページのページ入力時はシート側のドラッグ処理を動かさない（ネイティブ選択や誤操作防止）
     if (activeTool !== 'tape') {
       return;
     }
@@ -1486,7 +1484,7 @@ export function PageSheetCanvas({
             : 'pan-x pan-y pinch-zoom',
       }}
       className={`a4-sheet-container relative w-full aspect-[210/297] bg-white rounded-[3px] shadow-[0_2px_20px_rgba(15,23,42,0.10)] border border-slate-200/90 overflow-hidden print:shadow-none print:border-none print:rounded-none ${
-        isDocTextEditable || isBoxTextEditable
+        isTextTool
           ? 'select-text cursor-text'
           : isPdfTextSelectable
             ? 'select-text'
@@ -1523,9 +1521,7 @@ export function PageSheetCanvas({
         spellCheck={false}
         data-empty="true"
         data-placeholder={
-          isBoxTextEditable
-            ? ''
-            : 'ここをタップして文章を入力…'
+          hasBackgroundMedia ? '' : 'ここをタップして文章を入力…'
         }
         onFocus={handleEditorFocus}
         onBlur={flushEditorToDb}
@@ -1748,7 +1744,7 @@ export function PageSheetCanvas({
                 } ${
                   activeTool === 'view'
                     ? 'pointer-events-auto cursor-pointer hover:brightness-98 active:scale-[0.995]'
-                    : isDocTextEditable || isBoxTextEditable
+                    : isTextTool
                       ? 'pointer-events-none opacity-45'
                       : 'pointer-events-none'
                 }`}

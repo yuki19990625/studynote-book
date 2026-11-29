@@ -1,6 +1,5 @@
 export type PaperTemplate = 'blank' | 'ruled' | 'grid';
 export type TapeColor = 'yellow' | 'red' | 'blue';
-export type TextInputMode = 'doc' | 'box';
 export type ActiveTool =
   | 'view'
   | 'tape'
