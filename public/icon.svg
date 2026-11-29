@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#2563EB" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#bg)" />
+  <!-- Notebook body -->
+  <rect x="124" y="96" width="264" height="320" rx="28" fill="#FFFFFF" />
+  <!-- Notebook spine accent -->
+  <path d="M124 124C124 108.536 136.536 96 152 96H168V416H152C136.536 416 124 403.464 124 388V124Z" fill="#E0E7FF" />
+  <!-- Bookmark ribbon -->
+  <path d="M316 96H352V188L334 172L316 188V96Z" fill="#EF4444" />
+  <!-- Content lines & red sheet mask -->
+  <rect x="196" y="164" width="148" height="18" rx="9" fill="#CBD5E1" />
+  <rect x="196" y="212" width="96" height="24" rx="8" fill="#FEE2E2" stroke="#EF4444" stroke-width="4" />
+  <rect x="304" y="215" width="40" height="18" rx="9" fill="#CBD5E1" />
+  <rect x="196" y="266" width="148" height="18" rx="9" fill="#CBD5E1" />
+  <rect x="196" y="314" width="112" height="24" rx="8" fill="#DBEAFE" stroke="#3B82F6" stroke-width="4" />
+</svg>
