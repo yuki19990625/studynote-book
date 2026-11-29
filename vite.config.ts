@@ -5,6 +5,9 @@ import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
   base: './',
+  build: {
+    chunkSizeWarningLimit: 1500,
+  },
   plugins: [
     react(),
     tailwindcss(),
@@ -19,6 +22,7 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,mjs,wasm}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        navigateFallback: 'index.html',
       },
       manifest: {
         name: 'StudyNote Book - 学習ノート＆暗記帳',

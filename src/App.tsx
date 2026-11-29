@@ -28,6 +28,7 @@ import {
   NoteWorkspace,
 } from './features/editor/NoteWorkspace';
 import { BulkControlBar } from './features/memorize/BulkControlBar';
+import { ScratchpadDrawer } from './features/scratchpad/ScratchpadDrawer';
 import { LeftSidebar } from './features/sidebar/LeftSidebar';
 import { RightPanel } from './features/sidebar/RightPanel';
 import type {
@@ -63,6 +64,7 @@ export default function App() {
   const [rightPanelOpenDesktop, setRightPanelOpenDesktop] = useState(true);
   const [leftDrawerOpenMobile, setLeftDrawerOpenMobile] = useState(false);
   const [rightDrawerOpenMobile, setRightDrawerOpenMobile] = useState(false);
+  const [scratchpadOpen, setScratchpadOpen] = useState(false);
 
   // エディタ・暗記コントロール状態
   const [activeMaskColor, setActiveMaskColor] = useState<MaskColor>('red');
@@ -889,6 +891,13 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* iPad用一時スクラッチパッド（フローティング＆右端スワイプ対応） */}
+      <ScratchpadDrawer
+        isOpen={scratchpadOpen}
+        onOpen={() => setScratchpadOpen(true)}
+        onClose={() => setScratchpadOpen(false)}
+      />
     </div>
   );
 }

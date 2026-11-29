@@ -250,6 +250,16 @@ export function extractNoteMemorizeItems(note: Note): MemorizeItemDescriptor[] {
           }
         }
       }
+    } else if (block.type === 'media') {
+      block.masks.forEach((mask, mIdx) => {
+        items.push({
+          itemId: buildReviewItemId(note.id, block.id, `mask:${mask.id}`),
+          blockId: block.id,
+          kind: 'media_mask',
+          label: mask.label?.trim() || `図表マスク ${mIdx + 1}`,
+          color: mask.color,
+        });
+      });
     }
   }
 
@@ -293,6 +303,13 @@ export function extractNoteOutline(note: Note): OutlineHeading[] {
         blockId: block.id,
         level: 3,
         text: `表: ${titleLabel || '比較テーブル'}`,
+      });
+    } else if (block.type === 'media') {
+      headings.push({
+        id: `block-${block.id}`,
+        blockId: block.id,
+        level: 3,
+        text: `図表・画像 (${block.masks.length}箇所マスク)`,
       });
     }
   }
@@ -364,6 +381,10 @@ export function searchNoteMatch(
       textParts.push(block.headers.join(' '));
       for (const row of block.rows) {
         textParts.push(row.map((c) => c.text).join(' '));
+      }
+    } else if (block.type === 'media') {
+      for (const m of block.masks) {
+        if (m.label) textParts.push(m.label);
       }
     }
   }

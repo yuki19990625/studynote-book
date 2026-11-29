@@ -104,9 +104,17 @@ export type ColorFilterMode = 'all' | 'red_only' | 'red_blue';
 export interface MemorizeItemDescriptor {
   itemId: string;
   blockId: string;
-  kind: 'inline' | 'toggle_qa' | 'table_cell';
+  kind: 'inline' | 'toggle_qa' | 'table_cell' | 'media_mask';
   label: string;
   color: MaskColor;
+}
+
+/** 手書きペンツールの共通設定 */
+export interface HandwritingToolState {
+  tool: 'pen' | 'eraser';
+  color: string;
+  width: number;
+  palmRejection: boolean;
 }
 
 /** 目次（アウトライン）項目 */
