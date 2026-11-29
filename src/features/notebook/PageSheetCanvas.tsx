@@ -77,7 +77,7 @@ export const TEXT_BOX_COLOR_PRESETS = [
 ] as const;
 
 /**
- * 1000×1414 基準でどの画面幅・ズームでも1ミリもズレないベクター用紙テンプレート背景
+ * どの画面幅・ズームでもテキスト行と1pxもズレない用紙テンプレート背景
  */
 export function PaperTemplateLayer({ template }: { template: PaperTemplate }) {
   if (template === 'blank') {
@@ -87,37 +87,10 @@ export function PaperTemplateLayer({ template }: { template: PaperTemplate }) {
   }
 
   if (template === 'ruled') {
-    const lines: number[] = [];
-    for (let y = 110; y <= 1364; y += 38) {
-      lines.push(y);
-    }
     return (
-      <svg
-        viewBox={`0 0 ${PAGE_BASE_WIDTH} ${PAGE_BASE_HEIGHT}`}
-        preserveAspectRatio="none"
-        className="absolute inset-0 z-[1] w-full h-full bg-white pointer-events-none select-none"
-      >
-        {/* 上部ヘッダーライン */}
-        <line
-          x1={56}
-          y1={72}
-          x2={944}
-          y2={72}
-          stroke="#cbd5e1"
-          strokeWidth={2}
-        />
-        {lines.map((y) => (
-          <line
-            key={y}
-            x1={56}
-            y1={y}
-            x2={944}
-            y2={y}
-            stroke="#e2e8f0"
-            strokeWidth={1.3}
-          />
-        ))}
-      </svg>
+      <div className="absolute inset-0 z-[1] bg-white pointer-events-none select-none">
+        <div className="paper-ruled-lines" />
+      </div>
     );
   }
 

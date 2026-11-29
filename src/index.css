@@ -26,13 +26,33 @@
    ========================================================= */
 .a4-sheet-container {
   container-type: inline-size;
+  --ruled-top: 7.2cqw;
+  --ruled-step: 3.8cqw;
+}
+
+.paper-ruled-lines {
+  position: absolute;
+  top: var(--ruled-top);
+  left: 5.6%;
+  right: 5.6%;
+  bottom: 5.6cqw;
+  box-shadow: inset 0 0.18cqw 0 0 #cbd5e1;
+  background-image: repeating-linear-gradient(
+    to bottom,
+    transparent 0,
+    transparent calc(var(--ruled-step) - 1px),
+    #e2e8f0 calc(var(--ruled-step) - 1px),
+    #e2e8f0 var(--ruled-step)
+  );
+  background-size: 100% var(--ruled-step);
+  background-repeat: repeat-y;
 }
 
 .word-doc-layer {
   box-sizing: border-box;
   width: 100%;
   height: 100%;
-  padding: 7.2cqw 7.2cqw;
+  padding: var(--ruled-top) 6.4cqw 5.6cqw 6.4cqw;
   margin: 0;
   border: none;
   outline: none;
@@ -40,7 +60,7 @@
     "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo",
     system-ui, -apple-system, sans-serif;
   font-size: 2cqw;
-  line-height: 1.9;
+  line-height: var(--ruled-step);
   color: #0f172a;
   word-break: break-word;
   overflow-wrap: break-word;
@@ -55,35 +75,38 @@
 }
 
 .word-doc-layer h1 {
-  font-size: 3.1cqw;
+  font-size: 2.85cqw;
   font-weight: 800;
-  line-height: 1.45;
-  margin: 0 0 1.1cqw 0;
-  padding-bottom: 0.45cqw;
-  border-bottom: 0.2cqw solid #cbd5e1;
+  line-height: var(--ruled-step);
+  margin: 0;
+  padding: 0;
+  box-shadow: inset 0 -0.2cqw 0 0 #94a3b8;
   color: #0f172a;
 }
 
 .word-doc-layer h2 {
-  font-size: 2.45cqw;
+  font-size: 2.35cqw;
   font-weight: 700;
-  line-height: 1.55;
-  margin: 1cqw 0 0.45cqw 0;
+  line-height: var(--ruled-step);
+  margin: 0;
+  padding: 0;
   color: #1e293b;
 }
 
 .word-doc-layer h3 {
   font-size: 2.15cqw;
   font-weight: 700;
-  line-height: 1.65;
-  margin: 0.7cqw 0 0.3cqw 0;
+  line-height: var(--ruled-step);
+  margin: 0;
+  padding: 0;
   color: #1e293b;
 }
 
 .word-doc-layer p,
 .word-doc-layer div {
   margin: 0;
-  min-height: 3.8cqw;
+  line-height: var(--ruled-step);
+  min-height: var(--ruled-step);
 }
 
 .word-doc-layer b,
@@ -94,18 +117,19 @@
 .word-doc-layer ul {
   list-style-type: disc;
   padding-left: 3.4cqw;
-  margin: 0.2cqw 0 0.5cqw 0;
+  margin: 0;
 }
 
 .word-doc-layer ol {
   list-style-type: decimal;
   padding-left: 3.6cqw;
-  margin: 0.2cqw 0 0.5cqw 0;
+  margin: 0;
 }
 
 .word-doc-layer li {
   margin: 0;
-  line-height: 1.9;
+  line-height: var(--ruled-step);
+  min-height: var(--ruled-step);
 }
 
 /* =========================================================

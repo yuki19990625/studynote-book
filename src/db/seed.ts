@@ -2,7 +2,7 @@ import type { MaskingTape, Notebook, NotebookPage } from '../types';
 import { legacyTextBoxesToHtml } from '../utils/docHtmlHelper';
 import { db } from './database';
 
-const SEED_KEY = 'studynote_good_seeded_v4';
+const SEED_KEY = 'studynote_good_seeded_v5';
 let seedPromise: Promise<void> | null = null;
 
 const SAMPLE_PAGE1_HTML = [
@@ -23,28 +23,28 @@ const SAMPLE_PAGE1_HTML = [
 const SAMPLE_PAGE1_TAPES: MaskingTape[] = [
   {
     id: 'tape_sample_1',
-    x: 48.3,
-    y: 16.08,
-    width: 22.9,
-    height: 2.25,
+    x: 47.5,
+    y: 13.39,
+    width: 22.92,
+    height: 2.26,
     color: 'red',
     isRevealed: false,
   },
   {
     id: 'tape_sample_2',
-    x: 51.7,
-    y: 18.76,
-    width: 20.9,
-    height: 2.25,
+    x: 50.91,
+    y: 16.07,
+    width: 20.85,
+    height: 2.26,
     color: 'yellow',
     isRevealed: false,
   },
   {
     id: 'tape_sample_3',
-    x: 51.0,
-    y: 25.15,
-    width: 18.7,
-    height: 2.25,
+    x: 50.17,
+    y: 21.44,
+    width: 18.65,
+    height: 2.26,
     color: 'blue',
     isRevealed: false,
   },

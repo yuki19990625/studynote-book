@@ -242,7 +242,7 @@ export async function importSimpleBackupJson(rawText: string): Promise<{
     },
   );
 
-  localStorage.setItem('studynote_good_seeded_v4', 'true');
+  localStorage.setItem('studynote_good_seeded_v5', 'true');
   return {
     notebooksCount: data.notebooks.length,
     foldersCount: folders.length,
