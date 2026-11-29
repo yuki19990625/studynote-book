@@ -1,5 +1,6 @@
 import { Trash2 } from 'lucide-react';
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -337,6 +338,31 @@ function syncEditorEmptyFlag(el: HTMLDivElement) {
   el.setAttribute('data-empty', plain.length === 0 ? 'true' : 'false');
 }
 
+function calcContainBoxStyle(aspectRatio?: number): React.CSSProperties | null {
+  if (!aspectRatio || !Number.isFinite(aspectRatio) || aspectRatio <= 0) {
+    return null;
+  }
+  const sheetAspect = PAGE_BASE_WIDTH / PAGE_BASE_HEIGHT;
+  if (aspectRatio >= sheetAspect) {
+    const heightPct = (sheetAspect / aspectRatio) * 100;
+    const topPct = (100 - heightPct) / 2;
+    return {
+      left: '0%',
+      top: `${topPct.toFixed(3)}%`,
+      width: '100%',
+      height: `${heightPct.toFixed(3)}%`,
+    };
+  }
+  const widthPct = (aspectRatio / sheetAspect) * 100;
+  const leftPct = (100 - widthPct) / 2;
+  return {
+    left: `${leftPct.toFixed(3)}%`,
+    top: '0%',
+    width: `${widthPct.toFixed(3)}%`,
+    height: '100%',
+  };
+}
+
 export function PageSheetCanvas({
   page,
   pageNumber,
@@ -376,6 +402,14 @@ export function PageSheetCanvas({
   const effectiveTapes = liveTapes ?? page.tapes;
 
   const isTextEditable = activeTool === 'text' && !printMode;
+  const isPdfTextSelectable =
+    activeTool === 'view' &&
+    !printMode &&
+    (page.pdfTextItems?.length ?? 0) > 0;
+  const pdfBoxStyle = useMemo(
+    () => calcContainBoxStyle(page.backgroundAspectRatio),
+    [page.backgroundAspectRatio],
+  );
   const isInkTool =
     activeTool === 'pen' ||
     activeTool === 'highlighter' ||
@@ -886,9 +920,11 @@ export function PageSheetCanvas({
       className={`a4-sheet-container relative w-full aspect-[210/297] bg-white rounded-[3px] shadow-[0_2px_20px_rgba(15,23,42,0.10)] border border-slate-200/90 overflow-hidden print:shadow-none print:border-none print:rounded-none ${
         isTextEditable
           ? 'select-text cursor-text'
-          : activeTool === 'tape'
-            ? 'select-none cursor-crosshair'
-            : 'select-none'
+          : isPdfTextSelectable
+            ? 'select-text'
+            : activeTool === 'tape'
+              ? 'select-none cursor-crosshair'
+              : 'select-none'
       }`}
     >
       {/* ① 用紙背景レイヤー（白紙 / 罫線 / 方眼 ベクター背景 ＋ PDF / 画像背景） */}
@@ -899,7 +935,12 @@ export function PageSheetCanvas({
           src={page.backgroundDataUrl}
           alt={`ページ ${pageNumber}`}
           draggable={false}
-          className="absolute inset-0 z-[5] w-full h-full object-contain bg-white pointer-events-none select-none"
+          style={pdfBoxStyle ?? undefined}
+          className={
+            pdfBoxStyle
+              ? 'absolute z-[5] object-fill bg-white pointer-events-none select-none'
+              : 'absolute inset-0 z-[5] w-full h-full object-contain bg-white pointer-events-none select-none'
+          }
         />
       )}
 
@@ -934,6 +975,51 @@ export function PageSheetCanvas({
         }}
         className="word-doc-layer absolute inset-0 z-10"
       />
+
+      {/* ②-B PDF透明テキスト選択レイヤー（暗記モード時のみドラッグ選択＆コピー可能） */}
+      {page.pdfTextItems && page.pdfTextItems.length > 0 && !printMode && (
+        <div
+          aria-label={`ページ ${pageNumber} PDFテキスト`}
+          style={{
+            ...(pdfBoxStyle ?? {
+              left: '0%',
+              top: '0%',
+              width: '100%',
+              height: '100%',
+            }),
+            pointerEvents: isPdfTextSelectable ? 'auto' : 'none',
+            userSelect: isPdfTextSelectable ? 'text' : 'none',
+            WebkitUserSelect: isPdfTextSelectable ? 'text' : 'none',
+          }}
+          className="pdf-page-box pdf-text-layer absolute z-[15]"
+        >
+          {page.pdfTextItems.map((item, idx) => {
+            const transforms: string[] = [];
+            if (item.angleDeg) {
+              transforms.push(`rotate(${item.angleDeg}deg)`);
+            }
+            if (item.scaleX) {
+              transforms.push(`scaleX(${item.scaleX})`);
+            }
+            return (
+              <Fragment key={idx}>
+                <span
+                  style={{
+                    left: `${item.x}%`,
+                    top: `${item.y}%`,
+                    fontSize: `${item.fontSizeCqw}cqw`,
+                    transform:
+                      transforms.length > 0 ? transforms.join(' ') : undefined,
+                  }}
+                >
+                  {item.str}
+                </span>
+                {item.hasEOL && <br role="presentation" />}
+              </Fragment>
+            );
+          })}
+        </div>
+      )}
 
       {/* ③ 手書き（ペン・蛍光ペン・ストローク消しゴム）レイヤー */}
       <canvas
@@ -1046,7 +1132,7 @@ export function PageSheetCanvas({
                     ? undefined
                     : 'repeating-linear-gradient(-45deg, rgba(255,255,255,0.16) 0px, rgba(255,255,255,0.16) 7px, transparent 7px, transparent 14px)',
                 }}
-                className={`absolute rounded-[3px] transition-opacity duration-150 ${
+                className={`absolute rounded-[3px] select-none transition-opacity duration-150 ${
                   revealed ? 'border border-dashed' : 'border shadow-2xs'
                 } ${
                   activeTool === 'view'

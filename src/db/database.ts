@@ -5,6 +5,7 @@ import type {
   Notebook,
   NotebookPage,
   PaperTemplate,
+  PdfTextItem,
   SimpleBackupFile,
 } from '../types';
 import { legacyTextBoxesToHtml } from '../utils/docHtmlHelper';
@@ -76,6 +77,8 @@ export async function createNotebookWithPages(params: {
   initialPages?: Array<{
     template: PaperTemplate;
     backgroundDataUrl?: string;
+    backgroundAspectRatio?: number;
+    pdfTextItems?: PdfTextItem[];
   }>;
 }): Promise<Notebook> {
   const now = Date.now();
@@ -102,6 +105,8 @@ export async function createNotebookWithPages(params: {
     order: idx,
     template: p.template,
     backgroundDataUrl: p.backgroundDataUrl,
+    backgroundAspectRatio: p.backgroundAspectRatio,
+    pdfTextItems: p.pdfTextItems,
     docHtml: '',
     strokes: [],
     tapes: [],

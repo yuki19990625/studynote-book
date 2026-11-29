@@ -108,6 +108,39 @@
   line-height: 1.9;
 }
 
+/* =========================================================
+   PDF 透明テキスト選択レイヤー
+   - PDF画像と同一のアスペクトボックス(cqw基準)に配置し、ズーム時もズレない
+   - pointer-events / user-select をツール状態に応じて制御
+   ========================================================= */
+.pdf-page-box {
+  container-type: inline-size;
+}
+
+.pdf-text-layer {
+  overflow: hidden;
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+}
+
+.pdf-text-layer span {
+  position: absolute;
+  color: transparent;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+  line-height: 1;
+  font-family:
+    "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo",
+    system-ui, -apple-system, sans-serif;
+}
+
+.pdf-text-layer ::selection {
+  background: rgba(14, 165, 233, 0.32);
+  color: transparent;
+}
+
 @media print {
   @page {
     size: A4 portrait;

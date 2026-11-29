@@ -65,12 +65,28 @@ export interface TextBoxItem {
   color: string;
 }
 
+export interface PdfTextItem {
+  str: string;
+  x: number; // PDFページ幅に対する % (0..100)
+  y: number; // PDFページ高さに対する % (0..100)
+  width: number; // PDFページ幅に対する % (0..100)
+  height: number; // PDFページ高さに対する % (0..100)
+  fontSizeCqw: number; // PDFページ幅に対するフォント高さ % (cqw)
+  scaleX?: number; // 描画幅と一致させるための横スケール比
+  angleDeg?: number; // 回転・縦書き角度（度）
+  hasEOL?: boolean; // 行末改行フラグ
+}
+
 export interface NotebookPage {
   id: string;
   notebookId: string;
   order: number;
   template: PaperTemplate;
   backgroundDataUrl?: string;
+  /** PDFページ本来の縦横比 (width / height) */
+  backgroundAspectRatio?: number;
+  /** PDFから抽出した透明テキスト選択レイヤー用データ */
+  pdfTextItems?: PdfTextItem[];
   /** Word風フルページ文書HTML */
   docHtml?: string;
   strokes: InkStroke[];

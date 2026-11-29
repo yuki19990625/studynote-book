@@ -40,7 +40,7 @@ import type {
 } from '../../types';
 import { htmlToPlainText } from '../../utils/docHtmlHelper';
 import {
-  convertPdfToPageDataUrls,
+  convertPdfToPages,
   loadImageFileToDataUrl,
 } from '../../utils/mediaLoader';
 import { getPaperBackgroundStyle } from '../notebook/PageSheetCanvas';
@@ -198,6 +198,13 @@ export function BookshelfScreen({
         return nbPages.some((p) => {
           const docText = htmlToPlainText(p.docHtml).toLowerCase();
           if (docText.includes(trimmedSearch)) return true;
+          if (
+            p.pdfTextItems?.some((item) =>
+              item.str.toLowerCase().includes(trimmedSearch),
+            )
+          ) {
+            return true;
+          }
           return p.textBoxes.some((tb) =>
             tb.text.toLowerCase().includes(trimmedSearch),
           );
@@ -245,7 +252,7 @@ export function BookshelfScreen({
     if (!file) return;
     setBusyMessage('PDFを読み込んでノートを作成しています…');
     try {
-      const pageUrls = await convertPdfToPageDataUrls(file, (curr, total) => {
+      const pdfPages = await convertPdfToPages(file, (curr, total) => {
         setBusyMessage(`PDF変換中 (${curr} / ${total} ページ)…`);
       });
       const baseTitle = file.name.replace(/\.pdf$/i, '') || 'PDFノート';
@@ -254,9 +261,11 @@ export function BookshelfScreen({
         folderId: currentFolderId,
         coverColor: '#ef4444',
         defaultTemplate: 'blank',
-        initialPages: pageUrls.map((url) => ({
+        initialPages: pdfPages.map((p) => ({
           template: 'blank',
-          backgroundDataUrl: url,
+          backgroundDataUrl: p.dataUrl,
+          backgroundAspectRatio: p.aspectRatio,
+          pdfTextItems: p.textItems,
         })),
       });
       onOpenNotebook(nb.id);

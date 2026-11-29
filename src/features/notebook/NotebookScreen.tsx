@@ -52,7 +52,10 @@ import {
   TAPE_PALETTE,
   TEXT_COLOR_PRESETS,
 } from './PageSheetCanvas';
-import { PageThumbnailsDrawer } from './PageThumbnailsDrawer';
+import {
+  PageThumbnailsDrawer,
+  type BackgroundPageImportInput,
+} from './PageThumbnailsDrawer';
 
 const PEN_COLOR_PRESETS = [
   { value: '#0f172a', label: '黒' },
@@ -667,15 +670,19 @@ export function NotebookScreen({
     window.setTimeout(() => scrollToPage(newOrder), 80);
   };
 
-  const handleAddBackgroundPages = async (dataUrls: string[]) => {
+  const handleAddBackgroundPages = async (
+    items: BackgroundPageImportInput[],
+  ) => {
     const now = Date.now();
     const startOrder = pages.length;
-    const newPages: NotebookPage[] = dataUrls.map((url, idx) => ({
+    const newPages: NotebookPage[] = items.map((item, idx) => ({
       id: makeId('pg'),
       notebookId: notebook.id,
       order: startOrder + idx,
       template: 'blank',
-      backgroundDataUrl: url,
+      backgroundDataUrl: item.dataUrl,
+      backgroundAspectRatio: item.aspectRatio,
+      pdfTextItems: item.textItems,
       docHtml: '',
       strokes: [],
       tapes: [],

@@ -12,13 +12,19 @@ import {
   X,
 } from 'lucide-react';
 import { useRef, useState } from 'react';
-import type { NotebookPage, PaperTemplate } from '../../types';
+import type { NotebookPage, PaperTemplate, PdfTextItem } from '../../types';
 import { htmlToPlainText } from '../../utils/docHtmlHelper';
 import {
-  convertPdfToPageDataUrls,
+  convertPdfToPages,
   loadImageFileToDataUrl,
 } from '../../utils/mediaLoader';
 import { getPaperBackgroundStyle } from './PageSheetCanvas';
+
+export interface BackgroundPageImportInput {
+  dataUrl: string;
+  aspectRatio?: number;
+  textItems?: PdfTextItem[];
+}
 
 interface PageThumbnailsDrawerProps {
   isOpen: boolean;
@@ -27,7 +33,7 @@ interface PageThumbnailsDrawerProps {
   onClose: () => void;
   onSelectPage: (index: number) => void;
   onAddTemplatePage: (template: PaperTemplate) => Promise<void>;
-  onAddBackgroundPages: (dataUrls: string[]) => Promise<void>;
+  onAddBackgroundPages: (items: BackgroundPageImportInput[]) => Promise<void>;
   onMovePage: (index: number, delta: -1 | 1) => Promise<void>;
   onDeletePage: (pageId: string) => Promise<void>;
 }
@@ -53,14 +59,14 @@ export function PageThumbnailsDrawer({
     if (!files || files.length === 0) return;
     setBusyText('画像をページへ追加しています…');
     try {
-      const urls: string[] = [];
+      const items: BackgroundPageImportInput[] = [];
       for (const f of Array.from(files)) {
         if (f.type.startsWith('image/')) {
-          urls.push(await loadImageFileToDataUrl(f));
+          items.push({ dataUrl: await loadImageFileToDataUrl(f) });
         }
       }
-      if (urls.length > 0) {
-        await onAddBackgroundPages(urls);
+      if (items.length > 0) {
+        await onAddBackgroundPages(items);
       }
     } catch (err) {
       console.error(err);
@@ -74,11 +80,11 @@ export function PageThumbnailsDrawer({
     if (!file) return;
     setBusyText('PDFページを読み込んでいます…');
     try {
-      const urls = await convertPdfToPageDataUrls(file, (curr, total) => {
+      const extractedPages = await convertPdfToPages(file, (curr, total) => {
         setBusyText(`PDF変換中 (${curr} / ${total} ページ)…`);
       });
-      if (urls.length > 0) {
-        await onAddBackgroundPages(urls);
+      if (extractedPages.length > 0) {
+        await onAddBackgroundPages(extractedPages);
       }
     } catch (err) {
       console.error(err);
