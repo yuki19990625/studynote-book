@@ -13,12 +13,7 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: [
-        'icon.svg',
-        'apple-touch-icon.png',
-        'pwa-192x192.png',
-        'pwa-512x512.png',
-      ],
+      includeManifestIcons: false,
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,mjs,wasm}'],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
