@@ -287,6 +287,7 @@ export interface PageSheetCanvasProps {
   onClearRequestedFocusTextBox?: () => void;
   fingerScrollOnly: boolean;
   printMode?: TapePrintMode | null;
+  onDetectStylus?: () => void;
   onFocusPage?: (pageId: string) => void;
   onSelectionChangeInEditor?: () => void;
   onCommitPageChange: (
@@ -745,6 +746,7 @@ export function PageSheetCanvas({
   onClearRequestedFocusTextBox,
   fingerScrollOnly,
   printMode,
+  onDetectStylus,
   onFocusPage,
   onSelectionChangeInEditor,
   onCommitPageChange,
@@ -763,6 +765,23 @@ export function PageSheetCanvas({
     pointerId: number;
     startClientX: number;
     startClientY: number;
+  } | null>(null);
+  const pendingTapeTapRef = useRef<{
+    pointerId: number;
+    tapeId: string;
+    startClientX: number;
+    startClientY: number;
+    startPt: StrokePoint | null;
+    canFallbackToInk: boolean;
+  } | null>(null);
+  const viewTapeDownRef = useRef<{
+    pointerId: number;
+    tapeId: string;
+    pointerType: string;
+    startClientX: number;
+    startClientY: number;
+    moved: boolean;
+    at: number;
   } | null>(null);
   const [eraserCursor, setEraserCursor] = useState<{
     xPct: number;
@@ -917,13 +936,15 @@ export function PageSheetCanvas({
     return () => ro.disconnect();
   }, []);
 
-  // ツール切替時に選択枠をクリア
+  // ツール切替時に選択枠・タップ保留をクリア
   useEffect(() => {
     if (activeTool !== 'tape') setSelectedTapeId(null);
     if (activeTool !== 'text') {
       setSelectedTextBoxId(null);
       setAutoFocusTextBoxId(null);
     }
+    pendingTapeTapRef.current = null;
+    viewTapeDownRef.current = null;
     setEraserCursor(null);
   }, [activeTool]);
 
@@ -999,6 +1020,8 @@ export function PageSheetCanvas({
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length < 2) return;
       pendingPdfTapRef.current = null;
+      pendingTapeTapRef.current = null;
+      viewTapeDownRef.current = null;
       if (activeStrokeRef.current && activeStrokeRef.current.points.length <= 8) {
         activeStrokeRef.current = null;
         activePointerIdRef.current = null;
@@ -1053,6 +1076,52 @@ export function PageSheetCanvas({
     };
   };
 
+  // クライアント座標から最前面のマスキングテープをヒットテスト
+  const hitTestTapeAtClient = (
+    clientX: number,
+    clientY: number,
+  ): MaskingTape | null => {
+    const pos = clientToPct(clientX, clientY);
+    if (!pos) return null;
+    for (let i = effectiveTapes.length - 1; i >= 0; i--) {
+      const t = effectiveTapes[i];
+      if (
+        pos.xPct >= t.x &&
+        pos.xPct <= t.x + t.width &&
+        pos.yPct >= t.y &&
+        pos.yPct <= t.y + t.height
+      ) {
+        return t;
+      }
+    }
+    const margin = 0.4;
+    for (let i = effectiveTapes.length - 1; i >= 0; i--) {
+      const t = effectiveTapes[i];
+      if (
+        pos.xPct >= t.x - margin &&
+        pos.xPct <= t.x + t.width + margin &&
+        pos.yPct >= t.y - margin &&
+        pos.yPct <= t.y + t.height + margin
+      ) {
+        return t;
+      }
+    }
+    return null;
+  };
+
+  // マスキングテープの不透明／半透明トグル
+  const toggleTapeReveal = useCallback(
+    (tapeId: string) => {
+      onCommitPageChange(page.id, (prev) => ({
+        ...prev,
+        tapes: prev.tapes.map((t) =>
+          t.id === tapeId ? { ...t, isRevealed: !t.isRevealed } : t,
+        ),
+      }));
+    },
+    [page.id, onCommitPageChange],
+  );
+
   // --- Word風テキストレイヤー イベント処理 ---
   const scheduleEditorSave = () => {
     const el = editorRef.current;
@@ -1093,28 +1162,7 @@ export function PageSheetCanvas({
   };
 
   // --- ペン / 蛍光ペン / ストローク消しゴム Pointer Events ---
-  const handleCanvasPointerDown = (
-    e: ReactPointerEvent<HTMLCanvasElement>,
-  ) => {
-    if (!isInkTool) return;
-    if (!e.isPrimary) return;
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-
-    // 指タッチ時のパームリジェクション（Apple Pencil優先設定ON時のみ指をスクロールへ譲る）
-    if (e.pointerType === 'touch' && fingerScrollOnly) {
-      return;
-    }
-
-    const pt = clientToBasePoint(e.clientX, e.clientY, e.pressure);
-    if (!pt) return;
-
-    e.preventDefault();
-    e.stopPropagation();
-    safeSetPointerCapture(e.currentTarget, e.pointerId);
-    activePointerIdRef.current = e.pointerId;
-    setIsPointerCapturingInk(true);
-    onFocusPage?.(page.id);
-
+  const beginInkStrokeOrErase = (pt: StrokePoint) => {
     if (activeTool === 'eraser') {
       erasingIdsRef.current = new Set();
       setEraserCursor({
@@ -1130,6 +1178,7 @@ export function PageSheetCanvas({
       return;
     }
 
+    if (activeTool !== 'pen' && activeTool !== 'highlighter') return;
     activeStrokeRef.current = {
       id: makeId('stk'),
       tool: activeTool,
@@ -1140,9 +1189,113 @@ export function PageSheetCanvas({
     renderCanvas();
   };
 
+  const handleCanvasPointerDown = (
+    e: ReactPointerEvent<HTMLCanvasElement>,
+  ) => {
+    if (!isInkTool) return;
+    if (!e.isPrimary) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    if (e.pointerType === 'pen') {
+      pendingTapeTapRef.current = null;
+      onDetectStylus?.();
+    }
+
+    // 指タッチ時：マスキングテープ上の軽いタップは開閉し、移動やペン描画と両立させる
+    if (e.pointerType === 'touch') {
+      const isLargePalm = (e.width ?? 0) > 45 || (e.height ?? 0) > 45;
+      if (activePointerIdRef.current === null && !isLargePalm) {
+        const hitTape = hitTestTapeAtClient(e.clientX, e.clientY);
+        if (hitTape) {
+          if (fingerScrollOnly) {
+            pendingTapeTapRef.current = {
+              pointerId: e.pointerId,
+              tapeId: hitTape.id,
+              startClientX: e.clientX,
+              startClientY: e.clientY,
+              startPt: null,
+              canFallbackToInk: false,
+            };
+            return;
+          }
+          const pt = clientToBasePoint(e.clientX, e.clientY, e.pressure);
+          e.preventDefault();
+          e.stopPropagation();
+          safeSetPointerCapture(e.currentTarget, e.pointerId);
+          pendingTapeTapRef.current = {
+            pointerId: e.pointerId,
+            tapeId: hitTape.id,
+            startClientX: e.clientX,
+            startClientY: e.clientY,
+            startPt: pt,
+            canFallbackToInk: true,
+          };
+          return;
+        }
+      }
+
+      if (fingerScrollOnly) {
+        return;
+      }
+    }
+
+    const pt = clientToBasePoint(e.clientX, e.clientY, e.pressure);
+    if (!pt) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    safeSetPointerCapture(e.currentTarget, e.pointerId);
+    activePointerIdRef.current = e.pointerId;
+    setIsPointerCapturingInk(true);
+    onFocusPage?.(page.id);
+    beginInkStrokeOrErase(pt);
+  };
+
   const handleCanvasPointerMove = (
     e: ReactPointerEvent<HTMLCanvasElement>,
   ) => {
+    if (
+      pendingTapeTapRef.current &&
+      pendingTapeTapRef.current.pointerId === e.pointerId
+    ) {
+      const dist = Math.hypot(
+        e.clientX - pendingTapeTapRef.current.startClientX,
+        e.clientY - pendingTapeTapRef.current.startClientY,
+      );
+      if (dist > 10) {
+        const pending = pendingTapeTapRef.current;
+        pendingTapeTapRef.current = null;
+        if (pending.canFallbackToInk && pending.startPt) {
+          const currPt = clientToBasePoint(e.clientX, e.clientY, e.pressure);
+          activePointerIdRef.current = e.pointerId;
+          setIsPointerCapturingInk(true);
+          onFocusPage?.(page.id);
+          beginInkStrokeOrErase(pending.startPt);
+          if (currPt) {
+            if (activeTool === 'eraser') {
+              setEraserCursor({
+                xPct: (currPt.x / PAGE_BASE_WIDTH) * 100,
+                yPct: (currPt.y / PAGE_BASE_HEIGHT) * 100,
+              });
+              for (const st of page.strokes) {
+                if (
+                  !erasingIdsRef.current.has(st.id) &&
+                  doesEraserHitStroke(st, currPt.x, currPt.y, 20)
+                ) {
+                  erasingIdsRef.current.add(st.id);
+                }
+              }
+              renderCanvas();
+            } else if (activeStrokeRef.current) {
+              activeStrokeRef.current.points.push(currPt);
+              renderCanvas();
+            }
+          }
+        }
+      }
+      return;
+    }
+
     if (activePointerIdRef.current !== e.pointerId) return;
     const pt = clientToBasePoint(e.clientX, e.clientY, e.pressure);
     if (!pt) return;
@@ -1178,6 +1331,23 @@ export function PageSheetCanvas({
   };
 
   const handleCanvasPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (
+      pendingTapeTapRef.current &&
+      pendingTapeTapRef.current.pointerId === e.pointerId
+    ) {
+      const pending = pendingTapeTapRef.current;
+      pendingTapeTapRef.current = null;
+      safeReleasePointerCapture(e.currentTarget, e.pointerId);
+      const dist = Math.hypot(
+        e.clientX - pending.startClientX,
+        e.clientY - pending.startClientY,
+      );
+      if (dist <= 10) {
+        toggleTapeReveal(pending.tapeId);
+      }
+      return;
+    }
+
     if (activePointerIdRef.current !== e.pointerId) return;
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
 
@@ -1214,6 +1384,13 @@ export function PageSheetCanvas({
   const handleCanvasPointerCancel = (
     e: ReactPointerEvent<HTMLCanvasElement>,
   ) => {
+    if (
+      pendingTapeTapRef.current &&
+      pendingTapeTapRef.current.pointerId === e.pointerId
+    ) {
+      pendingTapeTapRef.current = null;
+      safeReleasePointerCapture(e.currentTarget, e.pointerId);
+    }
     if (activePointerIdRef.current !== e.pointerId) return;
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
     activePointerIdRef.current = null;
@@ -1325,6 +1502,10 @@ export function PageSheetCanvas({
   const handleSheetPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!e.isPrimary) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+
+    if (e.pointerType === 'pen') {
+      onDetectStylus?.();
+    }
 
     // 背景画像・PDFページ上でテキストツールを選んでいるときは、スクロール誤爆を防ぐためタップ完了時にボックス配置
     if (isTextTool && hasBackgroundMedia) {
@@ -1792,17 +1973,52 @@ export function PageSheetCanvas({
                 type="button"
                 tabIndex={activeTool === 'view' ? 0 : -1}
                 disabled={activeTool !== 'view'}
+                onPointerDown={(e) => {
+                  if (activeTool !== 'view' || !e.isPrimary) return;
+                  if (e.pointerType === 'pen') {
+                    onDetectStylus?.();
+                  }
+                  viewTapeDownRef.current = {
+                    pointerId: e.pointerId,
+                    tapeId: tape.id,
+                    pointerType: e.pointerType,
+                    startClientX: e.clientX,
+                    startClientY: e.clientY,
+                    moved: false,
+                    at: Date.now(),
+                  };
+                }}
+                onPointerMove={(e) => {
+                  const down = viewTapeDownRef.current;
+                  if (!down || down.pointerId !== e.pointerId) return;
+                  if (
+                    Math.hypot(
+                      e.clientX - down.startClientX,
+                      e.clientY - down.startClientY,
+                    ) > 10
+                  ) {
+                    down.moved = true;
+                  }
+                }}
+                onPointerCancel={(e) => {
+                  if (viewTapeDownRef.current?.pointerId === e.pointerId) {
+                    viewTapeDownRef.current = null;
+                  }
+                }}
                 onClick={(e) => {
                   if (activeTool !== 'view') return;
                   e.stopPropagation();
-                  onCommitPageChange(page.id, (prev) => ({
-                    ...prev,
-                    tapes: prev.tapes.map((t) =>
-                      t.id === tape.id
-                        ? { ...t, isRevealed: !t.isRevealed }
-                        : t,
-                    ),
-                  }));
+                  const down = viewTapeDownRef.current;
+                  viewTapeDownRef.current = null;
+                  if (
+                    down &&
+                    down.tapeId === tape.id &&
+                    Date.now() - down.at < 1500 &&
+                    (down.moved || down.pointerType === 'pen')
+                  ) {
+                    return;
+                  }
+                  toggleTapeReveal(tape.id);
                 }}
                 title={
                   revealed

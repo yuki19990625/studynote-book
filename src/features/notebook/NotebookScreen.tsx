@@ -181,7 +181,7 @@ export function NotebookScreen({
   const [isBulletList, setIsBulletList] = useState<boolean>(false);
   const [isNumberList, setIsNumberList] = useState<boolean>(false);
 
-  // Apple Pencilと指の分離設定（初期値はfalse：指だけでもそのまま描画・テープ・テキスト操作可能）
+  // Apple Pencilと指の分離設定（初期値はfalse、Apple Pencil入力を検知すると自動でON）
   const [fingerScrollOnly, setFingerScrollOnly] = useState<boolean>(() => {
     try {
       return window.localStorage.getItem(FINGER_SCROLL_STORAGE_KEY) === 'true';
@@ -189,10 +189,14 @@ export function NotebookScreen({
       return false;
     }
   });
+  const fingerScrollOnlyRef = useRef<boolean>(fingerScrollOnly);
+  fingerScrollOnlyRef.current = fingerScrollOnly;
+  const manualPencilPriorityOffRef = useRef<boolean>(false);
 
   const handleToggleFingerScrollOnly = useCallback((next?: boolean) => {
     setFingerScrollOnly((prev) => {
       const value = typeof next === 'boolean' ? next : !prev;
+      manualPencilPriorityOffRef.current = !value;
       try {
         window.localStorage.setItem(FINGER_SCROLL_STORAGE_KEY, String(value));
       } catch {
@@ -253,6 +257,23 @@ export function NotebookScreen({
       setNoticeMessage((prev) => (prev === msg ? null : prev));
     }, 2600);
   }, []);
+
+  // Apple Pencil（スタイラス）を検知したら自動で「ペン＝描画、指＝スクロール＆テープ開閉」に分離
+  const handleDetectStylus = useCallback(() => {
+    if (fingerScrollOnlyRef.current || manualPencilPriorityOffRef.current) {
+      return;
+    }
+    fingerScrollOnlyRef.current = true;
+    setFingerScrollOnly(true);
+    try {
+      window.localStorage.setItem(FINGER_SCROLL_STORAGE_KEY, 'true');
+    } catch {
+      // ignore
+    }
+    showNotice(
+      'Apple Pencilを検知：ペンで描画・指でスクロール＆テープ開閉します',
+    );
+  }, [showNotice]);
 
   useEffect(() => {
     setTitleDraft(notebook.title);
@@ -1696,7 +1717,7 @@ export function NotebookScreen({
                     className="w-full px-4 py-2 text-left flex items-center justify-between gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     <span className="font-medium">
-                      指はスクロール（Apple Pencil優先）
+                      Apple Pencil優先（指はスクロール・テープ）
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
@@ -2047,10 +2068,10 @@ export function NotebookScreen({
                     <button
                       type="button"
                       onClick={() => handleToggleFingerScrollOnly(false)}
-                      title="現在Apple Pencil優先のため指での描画が無効です。タップすると指でも描けるようになります"
+                      title="Apple Pencilで描画、指でスクロール＆テープ開閉できます。タップで指描画に戻します"
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-bold cursor-pointer shrink-0"
                     >
-                      <span>ペン優先中（解除）</span>
+                      <span>Pencil優先中（解除）</span>
                     </button>
                   </>
                 )}
@@ -2177,6 +2198,7 @@ export function NotebookScreen({
                 }
                 fingerScrollOnly={fingerScrollOnly}
                 printMode={activePrintMode}
+                onDetectStylus={handleDetectStylus}
                 onFocusPage={setFocusedPageId}
                 onSelectionChangeInEditor={refreshTextFormatState}
                 onCommitPageChange={handleCommitPageChange}
