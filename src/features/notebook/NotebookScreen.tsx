@@ -36,7 +36,7 @@ import {
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
-  type TouchEvent as ReactTouchEvent,
+  type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react';
 import { db, makeId, useDexieLiveQuery } from '../../db/database';
@@ -94,9 +94,27 @@ const HIGHLIGHTER_WIDTH_PRESETS = [
 
 type BlockHeadingTag = 'H1' | 'H2' | 'P';
 
+const FINGER_SCROLL_STORAGE_KEY = 'studynote_finger_scroll_only_v1';
+
 interface SelectionPopupState {
   top: number;
   left: number;
+}
+
+interface SavedSelectionLineRectPct {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+interface SavedSelectionSnapshot {
+  text: string;
+  pageId: string;
+  isInWordDoc: boolean;
+  lineRectsPct: SavedSelectionLineRectPct[];
+  range: Range;
+  capturedAt: number;
 }
 
 interface HistoryEntry {
@@ -163,14 +181,37 @@ export function NotebookScreen({
   const [isBulletList, setIsBulletList] = useState<boolean>(false);
   const [isNumberList, setIsNumberList] = useState<boolean>(false);
 
-  // Apple Pencilと指の分離設定（ON: 指はスクロール＆ピンチズーム、ペン・マウスは描画）
-  const [fingerScrollOnly, setFingerScrollOnly] = useState<boolean>(true);
+  // Apple Pencilと指の分離設定（初期値はfalse：指だけでもそのまま描画・テープ・テキスト操作可能）
+  const [fingerScrollOnly, setFingerScrollOnly] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(FINGER_SCROLL_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
+
+  const handleToggleFingerScrollOnly = useCallback((next?: boolean) => {
+    setFingerScrollOnly((prev) => {
+      const value = typeof next === 'boolean' ? next : !prev;
+      try {
+        window.localStorage.setItem(FINGER_SCROLL_STORAGE_KEY, String(value));
+      } catch {
+        // ignore
+      }
+      return value;
+    });
+  }, []);
 
   // ズーム倍率（50% 〜 200%）
   const [zoomPercent, setZoomPercent] = useState<number>(100);
-  const pinchStartRef = useRef<{ dist: number; startZoom: number } | null>(
-    null,
-  );
+  const zoomPercentRef = useRef<number>(100);
+  zoomPercentRef.current = zoomPercent;
+  const pinchStartRef = useRef<{
+    dist: number;
+    startZoom: number;
+    midX: number;
+    midY: number;
+  } | null>(null);
 
   // UIドロワー・メニュー・印刷モーダル・通知状態
   const [thumbnailsOpen, setThumbnailsOpen] = useState(false);
@@ -190,6 +231,8 @@ export function NotebookScreen({
     useState<SelectionPopupState | null>(null);
   const isPointerSelectingRef = useRef<boolean>(false);
   const isImeComposingRef = useRef<boolean>(false);
+  const savedSelectionRef = useRef<SavedSelectionSnapshot | null>(null);
+  const lastWordRangeRef = useRef<Range | null>(null);
 
   const [currentPageIndex, setCurrentPageIndex] = useState(0);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -262,7 +305,7 @@ export function NotebookScreen({
     }
   };
 
-  // Word風エディタ内のカーソル位置から現在の書式状態を同期
+  // Word風エディタ内のカーソル位置から現在の書式状態を同期（＆直前のRangeを保持）
   const refreshTextFormatState = useCallback(() => {
     if (typeof document === 'undefined') return;
     const sel = window.getSelection();
@@ -274,6 +317,8 @@ export function NotebookScreen({
         ? (anchor as HTMLElement)
         : anchor?.parentElement;
     if (!anchorEl || !anchorEl.closest('.word-doc-layer')) return;
+
+    lastWordRangeRef.current = sel.getRangeAt(0).cloneRange();
 
     if (anchorEl.closest('h1')) {
       setActiveBlockTag('H1');
@@ -324,8 +369,10 @@ export function NotebookScreen({
     });
   };
 
-  // 書式ボタン押下時に選択範囲を失わないようにする共通ガード
-  const keepEditorSelection = (e: ReactMouseEvent<HTMLButtonElement>) => {
+  // 書式ボタン押下時に選択範囲を失わないようにする共通ガード（Mouse＋Pointer両対応）
+  const keepEditorSelection = (
+    e: ReactMouseEvent<HTMLButtonElement> | ReactPointerEvent<HTMLButtonElement>,
+  ) => {
     e.preventDefault();
   };
 
@@ -339,6 +386,29 @@ export function NotebookScreen({
           : node?.parentElement;
       const inside = el?.closest<HTMLDivElement>('.word-doc-layer');
       if (inside) return inside;
+    }
+
+    // iPadOS Safariでボタンタップ時に一時的に選択が外れた場合は直前のRangeを復元
+    const savedRange = lastWordRangeRef.current;
+    if (savedRange && savedRange.startContainer.isConnected) {
+      const node = savedRange.commonAncestorContainer;
+      const el =
+        node.nodeType === Node.ELEMENT_NODE
+          ? (node as HTMLElement)
+          : node.parentElement;
+      const inside = el?.closest<HTMLDivElement>('.word-doc-layer');
+      if (inside && inside.isContentEditable) {
+        inside.focus({ preventScroll: true });
+        if (sel) {
+          try {
+            sel.removeAllRanges();
+            sel.addRange(savedRange.cloneRange());
+          } catch {
+            // ignore
+          }
+        }
+        return inside;
+      }
     }
 
     const targetId = focusedPageId || currentPage?.id;
@@ -516,60 +586,75 @@ export function NotebookScreen({
     setRequestedFocusTextBoxId(newTb.id);
   };
 
-  // 文字選択中のテキストをクリップボードへコピー
+  // 文字選択中のテキストをクリップボードへコピー（iPadタッチタップでの選択解除フォールバック付き）
   const handleCopySelectedText = async () => {
     const sel = window.getSelection();
-    const text = sel?.toString() ?? '';
+    const liveText = sel?.toString() ?? '';
+    const saved = savedSelectionRef.current;
+    const text =
+      liveText.trim().length > 0
+        ? liveText
+        : saved && Date.now() - saved.capturedAt < 15000
+          ? saved.text
+          : '';
     if (!text.trim()) return;
+
+    let copied = false;
     try {
-      await navigator.clipboard.writeText(text);
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      }
     } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus({ preventScroll: true });
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!copied) {
       try {
         document.execCommand('copy');
       } catch {
         // ignore
       }
     }
+
+    savedSelectionRef.current = null;
     setSelectionPopup(null);
     showNotice('コピーしました');
   };
 
-  // 選択中の文字の上にワンタップで「マスキングテープ（穴埋め）」を自動配置する（PDF・Word本文・自由テキスト枠 共通）
-  const handleMaskSelectedText = (overrideColor?: TapeColor) => {
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
-      showNotice(
-        '隠したい文字をドラッグで選択してから「テープで隠す」を押してください',
-      );
-      return;
-    }
-
-    const range = sel.getRangeAt(0);
-    const containerNode = range.commonAncestorContainer;
-    const containerEl =
-      containerNode.nodeType === Node.ELEMENT_NODE
-        ? (containerNode as HTMLElement)
-        : containerNode.parentElement;
-    const sheetEl = containerEl?.closest<HTMLElement>('[data-sheet-page-id]');
-    const pageId = sheetEl?.getAttribute('data-sheet-page-id');
-
-    if (!sheetEl || !pageId) {
-      showNotice('ページ内の文字を選択してから押してください');
-      return;
-    }
-
+  // Range からシート相対(%)の行単位矩形配列を計算するヘルパー
+  const extractLineRectsPct = (
+    range: Range,
+    sheetEl: HTMLElement,
+  ): SavedSelectionLineRectPct[] => {
     const sheetRect = sheetEl.getBoundingClientRect();
-    if (sheetRect.width <= 0 || sheetRect.height <= 0) return;
+    if (sheetRect.width <= 0 || sheetRect.height <= 0) return [];
 
     const rawRects = Array.from(range.getClientRects()).filter(
       (r) => r.width >= 2 && r.height >= 2,
     );
-    if (rawRects.length === 0) {
-      showNotice('選択範囲の座標を取得できませんでした');
-      return;
-    }
+    if (rawRects.length === 0) return [];
 
-    // 同一行にあるインライン要素の矩形を1枚のテープへ自然に結合
     interface LineRect {
       left: number;
       top: number;
@@ -597,6 +682,70 @@ export function NotebookScreen({
       }
     }
 
+    return mergedLines.map((line) => ({
+      x: ((line.left - sheetRect.left) / sheetRect.width) * 100,
+      y: ((line.top - sheetRect.top) / sheetRect.height) * 100,
+      width: ((line.right - line.left) / sheetRect.width) * 100,
+      height: ((line.bottom - line.top) / sheetRect.height) * 100,
+    }));
+  };
+
+  // 選択中の文字の上にワンタップで「マスキングテープ（穴埋め）」を自動配置する（PDF・Word本文・自由テキスト枠 共通）
+  const handleMaskSelectedText = (overrideColor?: TapeColor) => {
+    const sel = window.getSelection();
+    let targetPageId: string | null = null;
+    let lineRectsPct: SavedSelectionLineRectPct[] = [];
+    let isInWordDoc = false;
+    let targetSheetEl: HTMLElement | null = null;
+
+    if (
+      sel &&
+      !sel.isCollapsed &&
+      sel.rangeCount > 0 &&
+      sel.toString().trim().length > 0
+    ) {
+      const range = sel.getRangeAt(0);
+      const containerNode = range.commonAncestorContainer;
+      const containerEl =
+        containerNode.nodeType === Node.ELEMENT_NODE
+          ? (containerNode as HTMLElement)
+          : containerNode.parentElement;
+      const sheetEl = containerEl?.closest<HTMLElement>('[data-sheet-page-id]');
+      const pageId = sheetEl?.getAttribute('data-sheet-page-id') ?? null;
+      if (sheetEl && pageId) {
+        targetSheetEl = sheetEl;
+        targetPageId = pageId;
+        isInWordDoc = Boolean(containerEl?.closest('.word-doc-layer'));
+        lineRectsPct = extractLineRectsPct(range, sheetEl);
+      }
+    } else {
+      const saved = savedSelectionRef.current;
+      if (
+        saved &&
+        Date.now() - saved.capturedAt < 15000 &&
+        saved.lineRectsPct.length > 0
+      ) {
+        targetPageId = saved.pageId;
+        lineRectsPct = saved.lineRectsPct;
+        isInWordDoc = saved.isInWordDoc;
+        targetSheetEl = document.querySelector<HTMLElement>(
+          `[data-sheet-page-id="${saved.pageId}"]`,
+        );
+      }
+    }
+
+    if (!targetPageId) {
+      showNotice(
+        '隠したい文字をドラッグで選択してから「テープで隠す」を押してください',
+      );
+      return;
+    }
+
+    if (lineRectsPct.length === 0) {
+      showNotice('選択範囲の座標を取得できませんでした');
+      return;
+    }
+
     const appliedColor = overrideColor ?? tapeColor;
     if (overrideColor) {
       setTapeColor(overrideColor);
@@ -604,49 +753,50 @@ export function NotebookScreen({
 
     const padX = 0.45;
     const padY = 0.16;
-    const createdTapes: MaskingTape[] = mergedLines.map((line) => {
-      const rawX =
-        ((line.left - sheetRect.left) / sheetRect.width) * 100 - padX;
-      const rawY =
-        ((line.top - sheetRect.top) / sheetRect.height) * 100 - padY;
-      const rawW =
-        ((line.right - line.left) / sheetRect.width) * 100 + padX * 2;
-      const rawH =
-        ((line.bottom - line.top) / sheetRect.height) * 100 + padY * 2;
-      const x = clampPct(rawX);
-      const y = clampPct(rawY);
+    const createdTapes: MaskingTape[] = lineRectsPct.map((line) => {
+      const x = clampPct(line.x - padX);
+      const y = clampPct(line.y - padY);
       return {
         id: makeId('tape'),
         x,
         y,
-        width: clampPct(Math.min(100 - x, Math.max(2.5, rawW))),
-        height: clampPct(Math.min(100 - y, Math.max(2.2, rawH))),
+        width: clampPct(Math.min(100 - x, Math.max(2.5, line.width + padX * 2))),
+        height: clampPct(
+          Math.min(100 - y, Math.max(2.2, line.height + padY * 2)),
+        ),
         color: appliedColor,
         isRevealed: false,
       };
     });
 
     // Word本文内の選択だった場合のみ docHtml も同時にフラッシュする
-    const isInWordDoc = Boolean(containerEl?.closest('.word-doc-layer'));
-    const editorEl = isInWordDoc
-      ? sheetEl.querySelector<HTMLDivElement>('.word-doc-layer')
-      : null;
+    const editorEl =
+      isInWordDoc && targetSheetEl
+        ? targetSheetEl.querySelector<HTMLDivElement>('.word-doc-layer')
+        : null;
     const latestHtml = editorEl
       ? sanitizeDocHtml(editorEl.innerHTML)
       : undefined;
 
-    handleCommitPageChange(pageId, (prev) => ({
+    handleCommitPageChange(targetPageId, (prev) => ({
       ...prev,
       docHtml: latestHtml !== undefined ? latestHtml : prev.docHtml,
       tapes: [...prev.tapes, ...createdTapes],
     }));
 
-    sel.collapseToEnd();
+    if (sel && !sel.isCollapsed) {
+      try {
+        sel.collapseToEnd();
+      } catch {
+        // ignore
+      }
+    }
+    savedSelectionRef.current = null;
     setSelectionPopup(null);
     showNotice('選択した文字にマスキングテープを貼りました');
   };
 
-  // 文字選択範囲の直上／直下へフローティングポップアップ座標を算出・追従
+  // 文字選択範囲の直上／直下へフローティングポップアップ座標を算出・追従（visualViewport・iPad仮想キーボード対応）
   const updateSelectionPopup = useCallback(() => {
     if (
       activePrintMode !== null ||
@@ -663,6 +813,12 @@ export function NotebookScreen({
       sel.rangeCount === 0 ||
       sel.toString().trim().length === 0
     ) {
+      if (
+        savedSelectionRef.current &&
+        Date.now() - savedSelectionRef.current.capturedAt > 450
+      ) {
+        savedSelectionRef.current = null;
+      }
       setSelectionPopup(null);
       return;
     }
@@ -673,7 +829,9 @@ export function NotebookScreen({
       node.nodeType === Node.ELEMENT_NODE
         ? (node as HTMLElement)
         : node.parentElement;
-    if (!el || !el.closest('[data-sheet-page-id]')) {
+    const sheetEl = el?.closest<HTMLElement>('[data-sheet-page-id]');
+    const pageId = sheetEl?.getAttribute('data-sheet-page-id');
+    if (!el || !sheetEl || !pageId) {
       setSelectionPopup(null);
       return;
     }
@@ -686,6 +844,23 @@ export function NotebookScreen({
     if (!inSelectableLayer) {
       setSelectionPopup(null);
       return;
+    }
+
+    const isInWordDoc = Boolean(el.closest('.word-doc-layer'));
+    if (isInWordDoc) {
+      lastWordRangeRef.current = range.cloneRange();
+    }
+
+    const lineRectsPct = extractLineRectsPct(range, sheetEl);
+    if (lineRectsPct.length > 0) {
+      savedSelectionRef.current = {
+        text: sel.toString(),
+        pageId,
+        isInWordDoc,
+        lineRectsPct,
+        range: range.cloneRange(),
+        capturedAt: Date.now(),
+      };
     }
 
     const rects = Array.from(range.getClientRects()).filter(
@@ -714,20 +889,38 @@ export function NotebookScreen({
       maxBottom = Math.max(maxBottom, r.bottom);
     }
 
-    if (maxBottom < 48 || minTop > window.innerHeight) {
+    const vv = window.visualViewport;
+    const vvLeft = vv?.offsetLeft ?? 0;
+    const vvTop = vv?.offsetTop ?? 0;
+    const vvWidth = vv?.width ?? window.innerWidth;
+    const vvHeight = vv?.height ?? window.innerHeight;
+    const vvBottom = vvTop + vvHeight;
+
+    if (maxBottom < vvTop + 48 || minTop > vvBottom) {
       setSelectionPopup(null);
       return;
     }
 
     const centerX = (minLeft + maxRight) / 2;
+    const halfMargin = Math.min(150, vvWidth / 2 - 12);
     const clampedLeft = Math.max(
-      140,
-      Math.min(window.innerWidth - 140, centerX),
+      vvLeft + halfMargin,
+      Math.min(vvLeft + vvWidth - halfMargin, centerX),
     );
-    const top =
-      minTop >= 112
+
+    const isCoarsePointer =
+      window.matchMedia?.('(pointer: coarse)').matches ?? false;
+    const minBarTop = vvTop + 68;
+    const maxBarTop = vvBottom - 56;
+
+    // タッチ端末ではSafari標準の黒色コールアウトが選択範囲の上に出るため、下側を優先配置する
+    const top = isCoarsePointer
+      ? maxBottom + 14 <= maxBarTop
+        ? maxBottom + 14
+        : Math.max(minBarTop, minTop - 52)
+      : minTop >= vvTop + 112
         ? minTop - 46
-        : Math.min(window.innerHeight - 52, maxBottom + 8);
+        : Math.min(maxBarTop, maxBottom + 8);
 
     setSelectionPopup({ top, left: clampedLeft });
   }, [activePrintMode]);
@@ -739,6 +932,17 @@ export function NotebookScreen({
   useEffect(() => {
     let timer: number | null = null;
     const scheduleUpdate = () => {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) {
+        const node = sel.anchorNode;
+        const el =
+          node?.nodeType === Node.ELEMENT_NODE
+            ? (node as HTMLElement)
+            : node?.parentElement;
+        if (el?.closest('.word-doc-layer')) {
+          lastWordRangeRef.current = sel.getRangeAt(0).cloneRange();
+        }
+      }
       if (timer !== null) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
         timer = null;
@@ -746,9 +950,9 @@ export function NotebookScreen({
       }, 55);
     };
 
-    const onPointerUp = () => {
+    const onSelectionDone = () => {
       isPointerSelectingRef.current = false;
-      window.setTimeout(updateSelectionPopup, 15);
+      window.setTimeout(updateSelectionPopup, 25);
     };
 
     const onCompStart = () => {
@@ -762,16 +966,24 @@ export function NotebookScreen({
     };
 
     document.addEventListener('selectionchange', scheduleUpdate);
-    document.addEventListener('pointerup', onPointerUp);
+    document.addEventListener('pointerup', onSelectionDone);
+    document.addEventListener('pointercancel', onSelectionDone);
+    document.addEventListener('touchend', onSelectionDone);
+    document.addEventListener('touchcancel', onSelectionDone);
     document.addEventListener('compositionstart', onCompStart);
     document.addEventListener('compositionend', onCompEnd);
+    window.visualViewport?.addEventListener('resize', scheduleUpdate);
 
     return () => {
       if (timer !== null) window.clearTimeout(timer);
       document.removeEventListener('selectionchange', scheduleUpdate);
-      document.removeEventListener('pointerup', onPointerUp);
+      document.removeEventListener('pointerup', onSelectionDone);
+      document.removeEventListener('pointercancel', onSelectionDone);
+      document.removeEventListener('touchend', onSelectionDone);
+      document.removeEventListener('touchcancel', onSelectionDone);
       document.removeEventListener('compositionstart', onCompStart);
       document.removeEventListener('compositionend', onCompEnd);
+      window.visualViewport?.removeEventListener('resize', scheduleUpdate);
     };
   }, [updateSelectionPopup]);
 
@@ -1015,34 +1227,73 @@ export function NotebookScreen({
     }
   };
 
-  const handleTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
-    if (e.touches.length === 2) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchStartRef.current = {
-        dist: Math.hypot(dx, dy),
-        startZoom: zoomPercent,
-      };
-    }
-  };
+  // iPad 2本指ピンチズーム ＆ 2本指パンスクロール（non-passive touchmove でSafariのぼやけたネイティブズームを抑制）
+  useEffect(() => {
+    const container = scrollContainerRef.current;
+    if (!container) return;
 
-  const handleTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
-    if (e.touches.length === 2 && pinchStartRef.current) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      if (pinchStartRef.current.dist > 10) {
-        const ratio = dist / pinchStartRef.current.dist;
-        const nextZoom =
-          Math.round((pinchStartRef.current.startZoom * ratio) / 5) * 5;
-        setZoomPercent(Math.max(50, Math.min(200, nextZoom)));
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        const dx = e.touches[0].clientX - e.touches[1].clientX;
+        const dy = e.touches[0].clientY - e.touches[1].clientY;
+        const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        pinchStartRef.current = {
+          dist: Math.hypot(dx, dy),
+          startZoom: zoomPercentRef.current,
+          midX,
+          midY,
+        };
+      } else {
+        pinchStartRef.current = null;
       }
-    }
-  };
+    };
 
-  const handleTouchEnd = () => {
-    pinchStartRef.current = null;
-  };
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStartRef.current) {
+        e.preventDefault();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+        const midX = (t0.clientX + t1.clientX) / 2;
+        const midY = (t0.clientY + t1.clientY) / 2;
+
+        // 2本指パン（指描画モード中でも2本指で快適スクロール）
+        container.scrollLeft -= midX - pinchStartRef.current.midX;
+        container.scrollTop -= midY - pinchStartRef.current.midY;
+        pinchStartRef.current.midX = midX;
+        pinchStartRef.current.midY = midY;
+
+        if (
+          pinchStartRef.current.dist > 10 &&
+          Math.abs(dist - pinchStartRef.current.dist) > 12
+        ) {
+          const ratio = dist / pinchStartRef.current.dist;
+          const nextZoom =
+            Math.round((pinchStartRef.current.startZoom * ratio) / 5) * 5;
+          setZoomPercent(Math.max(50, Math.min(200, nextZoom)));
+        }
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) {
+        pinchStartRef.current = null;
+      }
+    };
+
+    container.addEventListener('touchstart', onTouchStart, { passive: true });
+    container.addEventListener('touchmove', onTouchMove, { passive: false });
+    container.addEventListener('touchend', onTouchEnd, { passive: true });
+    container.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    return () => {
+      container.removeEventListener('touchstart', onTouchStart);
+      container.removeEventListener('touchmove', onTouchMove);
+      container.removeEventListener('touchend', onTouchEnd);
+      container.removeEventListener('touchcancel', onTouchEnd);
+    };
+  }, []);
 
   // 印刷／PDF保存の実行
   const handleExecutePrint = () => {
@@ -1057,7 +1308,7 @@ export function NotebookScreen({
   const sheetContainerWidthPx = Math.round(800 * (zoomPercent / 100));
 
   return (
-    <div className="notebook-screen-root h-screen w-full flex flex-col bg-[#e9edf2] text-slate-800 overflow-hidden">
+    <div className="notebook-screen-root h-screen supports-[height:100dvh]:h-[100dvh] w-full flex flex-col bg-[#e9edf2] text-slate-800 overflow-hidden">
       {/* Goodnotes風 上部ツールバー（1段目メインバー ＋ 編集ツール選択時にオーバーレイ表示するスリムな2段目書式バー） */}
       <header className="relative shrink-0 bg-white/95 backdrop-blur-md border-b border-slate-200/90 z-30 no-print">
         {/* 1段目：左端（戻る・一覧・タイトル） / 中央（6ツール切替） / 右端（Undo/Redo・一括切替・ズーム・＋・…） */}
@@ -1103,7 +1354,7 @@ export function NotebookScreen({
                 type="button"
                 onClick={() => setEditingTitle(true)}
                 title="タップしてノートタイトルを変更"
-                className="text-xs sm:text-sm font-bold text-slate-800 hover:text-sky-600 truncate max-w-[130px] sm:max-w-[200px] px-1.5 py-1 rounded-lg hover:bg-slate-100/70 cursor-pointer"
+                className="text-xs sm:text-sm font-bold text-slate-800 hover:text-sky-600 truncate max-w-[110px] lg:max-w-[200px] px-1.5 py-1 rounded-lg hover:bg-slate-100/70 cursor-pointer"
               >
                 {notebook.title}
               </button>
@@ -1117,14 +1368,15 @@ export function NotebookScreen({
               type="button"
               onClick={() => setActiveTool('view')}
               title="暗記・閲覧モード（編集ロック：スクロールとテープ開閉のみ反応）"
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+              aria-label="暗記・閲覧モード"
+              className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
                 activeTool === 'view'
                   ? 'bg-sky-500 text-white shadow-xs ring-2 ring-sky-500/25'
                   : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
               }`}
             >
               <Hand className="w-4 h-4" />
-              <span className="hidden md:inline">暗記</span>
+              <span className="hidden lg:inline">暗記</span>
             </button>
 
             {/* 2. マスキングテープ（最重要） */}
@@ -1132,7 +1384,8 @@ export function NotebookScreen({
               type="button"
               onClick={() => setActiveTool('tape')}
               title="マスキングテープ（ドラッグで隠したい箇所に貼る）"
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+              aria-label="マスキングテープ"
+              className={`inline-flex items-center gap-1.5 px-2.5 lg:px-3 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
                 activeTool === 'tape'
                   ? 'bg-slate-900 text-white shadow-xs ring-2 ring-slate-900/20'
                   : 'text-slate-700 hover:text-slate-900 hover:bg-white/70'
@@ -1143,7 +1396,7 @@ export function NotebookScreen({
                 style={{ backgroundColor: TAPE_PALETTE[tapeColor].swatch }}
                 className="w-2.5 h-2.5 rounded-full border border-black/15"
               />
-              <span className="hidden md:inline">テープ</span>
+              <span className="hidden lg:inline">テープ</span>
             </button>
 
             {/* 3. ペン */}
@@ -1212,7 +1465,7 @@ export function NotebookScreen({
               }`}
             >
               <Type className="w-4 h-4" />
-              <span className="hidden md:inline">テキスト</span>
+              <span className="hidden lg:inline">テキスト</span>
             </button>
           </div>
 
@@ -1439,12 +1692,14 @@ export function NotebookScreen({
                     type="button"
                     role="switch"
                     aria-checked={fingerScrollOnly}
-                    onClick={() => setFingerScrollOnly((v) => !v)}
+                    onClick={() => handleToggleFingerScrollOnly()}
                     className="w-full px-4 py-2 text-left flex items-center justify-between gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
-                    <span className="font-medium">指はスクロール（ペン優先）</span>
+                    <span className="font-medium">
+                      指はスクロール（Apple Pencil優先）
+                    </span>
                     <span
-                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
                         fingerScrollOnly
                           ? 'bg-sky-500 text-white'
                           : 'bg-slate-200 text-slate-600'
@@ -1493,287 +1748,313 @@ export function NotebookScreen({
 
         {/* 2段目：編集ツール選択時のみ下部にオーバーレイ表示する書式バー／パレット（モード切替時に用紙が1pxも上下移動しない） */}
         {activeTool !== 'view' && (
-          <div className="absolute inset-x-0 top-full z-30 min-h-[40px] px-3 sm:px-4 py-1 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-2xs flex items-center justify-center gap-2 sm:gap-2.5 text-xs overflow-x-auto">
-            {/* スリムな統合テキスト書式バー（ページ直接入力 ＆ テキスト枠挿入を切替なしで併用） */}
-            {activeTool === 'text' && (
-              <>
-                {/* 文字サイズ（大見出し／中見出し／本文） */}
-                <div className="inline-flex items-center bg-white rounded-full p-0.5 border border-slate-200 shrink-0">
-                  {(
-                    [
-                      { tag: 'H1', label: '大見出し' },
-                      { tag: 'H2', label: '中見出し' },
-                      { tag: 'P', label: '本文' },
-                    ] as const
-                  ).map((item) => {
-                    const active = activeBlockTag === item.tag;
+          <div className="absolute inset-x-0 top-full z-30 min-h-[40px] px-3 sm:px-4 py-1 bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-2xs flex items-center justify-start overflow-x-auto no-scrollbar text-xs">
+            <div className="mx-auto flex items-center gap-2 sm:gap-2.5 shrink-0">
+              {/* スリムな統合テキスト書式バー（ページ直接入力 ＆ テキスト枠挿入を切替なしで併用） */}
+              {activeTool === 'text' && (
+                <>
+                  {/* 文字サイズ（大見出し／中見出し／本文） */}
+                  <div className="inline-flex items-center bg-white rounded-full p-0.5 border border-slate-200 shrink-0">
+                    {(
+                      [
+                        { tag: 'H1', label: '大見出し' },
+                        { tag: 'H2', label: '中見出し' },
+                        { tag: 'P', label: '本文' },
+                      ] as const
+                    ).map((item) => {
+                      const active = activeBlockTag === item.tag;
+                      return (
+                        <button
+                          key={item.tag}
+                          type="button"
+                          onMouseDown={keepEditorSelection}
+                          onPointerDown={keepEditorSelection}
+                          onClick={() => handleApplyBlockTag(item.tag)}
+                          className={`px-2.5 py-1 rounded-full font-bold transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-slate-900 text-white'
+                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                  {/* 太字 (B) */}
+                  <button
+                    type="button"
+                    title="太字 (B)"
+                    aria-label="太字"
+                    onMouseDown={keepEditorSelection}
+                    onPointerDown={keepEditorSelection}
+                    onClick={handleToggleBold}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-extrabold border transition-colors cursor-pointer shrink-0 ${
+                      isBoldActive
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Bold className="w-3.5 h-3.5" />
+                    <span>B</span>
+                  </button>
+
+                  {/* 文字色（黒・赤・青） */}
+                  <div className="inline-flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-full border border-slate-200 shrink-0">
+                    {TEXT_COLOR_PRESETS.map((c) => {
+                      const selected = activeTextColor === c.value;
+                      return (
+                        <button
+                          key={c.value}
+                          type="button"
+                          title={`文字色: ${c.label}`}
+                          aria-label={`文字色: ${c.label}`}
+                          onMouseDown={keepEditorSelection}
+                          onPointerDown={keepEditorSelection}
+                          onClick={() => handleApplyTextColor(c.value)}
+                          style={{ backgroundColor: c.value }}
+                          className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
+                            selected
+                              ? 'ring-2 ring-offset-1 ring-sky-500 scale-110'
+                              : 'opacity-75 hover:opacity-100'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+
+                  <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                  {/* 箇条書きリスト（・） ＆ 番号付きリスト（1.） */}
+                  <div className="inline-flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      title="箇条書きリスト（・）"
+                      aria-label="箇条書きリスト"
+                      onMouseDown={keepEditorSelection}
+                      onPointerDown={keepEditorSelection}
+                      onClick={() => handleToggleList(false)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold border transition-colors cursor-pointer ${
+                        isBulletList
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <List className="w-3.5 h-3.5" />
+                      <span className="hidden lg:inline">・箇条書き</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      title="番号付きリスト（1.）"
+                      aria-label="番号付きリスト"
+                      onMouseDown={keepEditorSelection}
+                      onPointerDown={keepEditorSelection}
+                      onClick={() => handleToggleList(true)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold border transition-colors cursor-pointer ${
+                        isNumberList
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      <ListOrdered className="w-3.5 h-3.5" />
+                      <span className="hidden lg:inline">1. 番号</span>
+                    </button>
+                  </div>
+
+                  <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                  {/* 自由配置テキスト枠を追加 */}
+                  <button
+                    type="button"
+                    title="好きな位置へ移動・サイズ調整できるテキスト枠を追加します"
+                    onClick={handleInsertTextBoxOnCurrentPage}
+                    className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold transition-colors cursor-pointer shrink-0"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>テキスト枠</span>
+                  </button>
+
+                  {/* 選択中の文字をワンタップでマスキングテープ（穴埋め）にするボタン */}
+                  <button
+                    type="button"
+                    title="選択中の文字の上にマスキングテープ（穴埋め）を貼ります"
+                    onMouseDown={keepEditorSelection}
+                    onPointerDown={keepEditorSelection}
+                    onClick={() => handleMaskSelectedText()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 font-bold transition-colors cursor-pointer shrink-0"
+                  >
+                    <Sticker className="w-3.5 h-3.5 text-amber-700" />
+                    <span>テープで隠す</span>
+                  </button>
+                </>
+              )}
+
+              {/* マスキングテープ 3色パレット（黄・赤・青） */}
+              {activeTool === 'tape' && (
+                <>
+                  <span className="text-slate-500 font-semibold shrink-0">
+                    テープ色:
+                  </span>
+                  {(['yellow', 'red', 'blue'] as TapeColor[]).map((tc) => {
+                    const p = TAPE_PALETTE[tc];
+                    const selected = tapeColor === tc;
                     return (
                       <button
-                        key={item.tag}
+                        key={tc}
                         type="button"
-                        onMouseDown={keepEditorSelection}
-                        onClick={() => handleApplyBlockTag(item.tag)}
-                        className={`px-2.5 py-1 rounded-full font-bold transition-colors cursor-pointer ${
-                          active
-                            ? 'bg-slate-900 text-white'
-                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                        onClick={() => setTapeColor(tc)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-bold border transition-all cursor-pointer shrink-0 ${
+                          selected
+                            ? 'bg-white border-slate-900 text-slate-900 shadow-2xs ring-1 ring-slate-900'
+                            : 'bg-white/70 border-slate-200 text-slate-600 hover:bg-white'
                         }`}
                       >
-                        {item.label}
+                        <span
+                          style={{ backgroundColor: p.swatch }}
+                          className="w-3.5 h-3.5 rounded-xs border border-black/15"
+                        />
+                        <span>{p.label}</span>
                       </button>
                     );
                   })}
-                </div>
+                </>
+              )}
 
-                <span className="w-px h-4 bg-slate-300 shrink-0" />
-
-                {/* 太字 (B) */}
-                <button
-                  type="button"
-                  title="太字 (B)"
-                  aria-label="太字"
-                  onMouseDown={keepEditorSelection}
-                  onClick={handleToggleBold}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-extrabold border transition-colors cursor-pointer shrink-0 ${
-                    isBoldActive
-                      ? 'bg-slate-900 text-white border-slate-900'
-                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                  }`}
-                >
-                  <Bold className="w-3.5 h-3.5" />
-                  <span>B</span>
-                </button>
-
-                {/* 文字色（黒・赤・青） */}
-                <div className="inline-flex items-center gap-1.5 bg-white px-2.5 py-1 rounded-full border border-slate-200 shrink-0">
-                  {TEXT_COLOR_PRESETS.map((c) => {
-                    const selected = activeTextColor === c.value;
-                    return (
+              {/* ペン 色4色 ＋ 太さ3段階 */}
+              {activeTool === 'pen' && (
+                <>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {PEN_COLOR_PRESETS.map((c) => (
                       <button
                         key={c.value}
                         type="button"
-                        title={`文字色: ${c.label}`}
-                        aria-label={`文字色: ${c.label}`}
-                        onMouseDown={keepEditorSelection}
-                        onClick={() => handleApplyTextColor(c.value)}
+                        title={`ペン色: ${c.label}`}
+                        aria-label={`ペン色: ${c.label}`}
+                        onClick={() => setPenColor(c.value)}
                         style={{ backgroundColor: c.value }}
-                        className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
-                          selected
-                            ? 'ring-2 ring-offset-1 ring-sky-500 scale-110'
+                        className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
+                          penColor === c.value
+                            ? 'ring-2 ring-offset-2 ring-sky-500 scale-110'
                             : 'opacity-75 hover:opacity-100'
                         }`}
                       />
-                    );
-                  })}
-                </div>
+                    ))}
+                  </div>
 
-                <span className="w-px h-4 bg-slate-300 shrink-0" />
+                  <span className="w-px h-4 bg-slate-300 shrink-0" />
 
-                {/* 箇条書きリスト（・） ＆ 番号付きリスト（1.） */}
-                <div className="inline-flex items-center gap-1 shrink-0">
-                  <button
-                    type="button"
-                    title="箇条書きリスト（・）"
-                    aria-label="箇条書きリスト"
-                    onMouseDown={keepEditorSelection}
-                    onClick={() => handleToggleList(false)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold border transition-colors cursor-pointer ${
-                      isBulletList
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    <List className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">・箇条書き</span>
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {PEN_WIDTH_PRESETS.map((w) => (
+                      <button
+                        key={w.value}
+                        type="button"
+                        onClick={() => setPenWidth(w.value)}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-bold cursor-pointer ${
+                          penWidth === w.value
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span
+                          className={`rounded-full ${w.dotSize} ${
+                            penWidth === w.value ? 'bg-white' : 'bg-slate-700'
+                          }`}
+                        />
+                        <span>{w.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
 
-                  <button
-                    type="button"
-                    title="番号付きリスト（1.）"
-                    aria-label="番号付きリスト"
-                    onMouseDown={keepEditorSelection}
-                    onClick={() => handleToggleList(true)}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full font-bold border transition-colors cursor-pointer ${
-                      isNumberList
-                        ? 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    <ListOrdered className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">1. 番号</span>
-                  </button>
-                </div>
-
-                <span className="w-px h-4 bg-slate-300 shrink-0" />
-
-                {/* 自由配置テキスト枠を追加 */}
-                <button
-                  type="button"
-                  title="好きな位置へ移動・サイズ調整できるテキスト枠を追加します"
-                  onClick={handleInsertTextBoxOnCurrentPage}
-                  className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-bold transition-colors cursor-pointer shrink-0"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>テキスト枠</span>
-                </button>
-
-                {/* 選択中の文字をワンタップでマスキングテープ（穴埋め）にするボタン */}
-                <button
-                  type="button"
-                  title="選択中の文字の上にマスキングテープ（穴埋め）を貼ります"
-                  onMouseDown={keepEditorSelection}
-                  onClick={() => handleMaskSelectedText()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-100 hover:bg-amber-200 text-amber-950 border border-amber-300 font-bold transition-colors cursor-pointer shrink-0"
-                >
-                  <Sticker className="w-3.5 h-3.5 text-amber-700" />
-                  <span>テープで隠す</span>
-                </button>
-              </>
-            )}
-
-            {/* マスキングテープ 3色パレット（黄・赤・青） */}
-            {activeTool === 'tape' && (
-              <>
-                <span className="text-slate-500 font-semibold shrink-0">
-                  テープ色:
-                </span>
-                {(['yellow', 'red', 'blue'] as TapeColor[]).map((tc) => {
-                  const p = TAPE_PALETTE[tc];
-                  const selected = tapeColor === tc;
-                  return (
-                    <button
-                      key={tc}
-                      type="button"
-                      onClick={() => setTapeColor(tc)}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full font-bold border transition-all cursor-pointer shrink-0 ${
-                        selected
-                          ? 'bg-white border-slate-900 text-slate-900 shadow-2xs ring-1 ring-slate-900'
-                          : 'bg-white/70 border-slate-200 text-slate-600 hover:bg-white'
-                      }`}
-                    >
-                      <span
-                        style={{ backgroundColor: p.swatch }}
-                        className="w-3.5 h-3.5 rounded-xs border border-black/15"
-                      />
-                      <span>{p.label}</span>
-                    </button>
-                  );
-                })}
-              </>
-            )}
-
-            {/* ペン 色4色 ＋ 太さ3段階 */}
-            {activeTool === 'pen' && (
-              <>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {PEN_COLOR_PRESETS.map((c) => (
-                    <button
-                      key={c.value}
-                      type="button"
-                      title={`ペン色: ${c.label}`}
-                      aria-label={`ペン色: ${c.label}`}
-                      onClick={() => setPenColor(c.value)}
-                      style={{ backgroundColor: c.value }}
-                      className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
-                        penColor === c.value
-                          ? 'ring-2 ring-offset-2 ring-sky-500 scale-110'
-                          : 'opacity-75 hover:opacity-100'
-                      }`}
-                    />
-                  ))}
-                </div>
-
-                <span className="w-px h-4 bg-slate-300 shrink-0" />
-
-                <div className="flex items-center gap-1 shrink-0">
-                  {PEN_WIDTH_PRESETS.map((w) => (
-                    <button
-                      key={w.value}
-                      type="button"
-                      onClick={() => setPenWidth(w.value)}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-bold cursor-pointer ${
-                        penWidth === w.value
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span
-                        className={`rounded-full ${w.dotSize} ${
-                          penWidth === w.value ? 'bg-white' : 'bg-slate-700'
+              {/* 蛍光ペン 半透明4色 ＋ 太さ3段階 */}
+              {activeTool === 'highlighter' && (
+                <>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {HIGHLIGHTER_COLOR_PRESETS.map((c) => (
+                      <button
+                        key={c.value}
+                        type="button"
+                        title={`蛍光ペン: ${c.label}`}
+                        aria-label={`蛍光ペン: ${c.label}`}
+                        onClick={() => setHighlighterColor(c.value)}
+                        style={{ backgroundColor: c.value }}
+                        className={`w-5 h-5 rounded-full border border-black/10 cursor-pointer transition-transform ${
+                          highlighterColor === c.value
+                            ? 'ring-2 ring-offset-2 ring-slate-800 scale-110'
+                            : 'opacity-80 hover:opacity-100'
                         }`}
                       />
-                      <span>{w.label}</span>
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
+                    ))}
+                  </div>
 
-            {/* 蛍光ペン 半透明4色 ＋ 太さ3段階 */}
-            {activeTool === 'highlighter' && (
-              <>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {HIGHLIGHTER_COLOR_PRESETS.map((c) => (
+                  <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {HIGHLIGHTER_WIDTH_PRESETS.map((w) => (
+                      <button
+                        key={w.value}
+                        type="button"
+                        onClick={() => setHighlighterWidth(w.value)}
+                        className={`px-2.5 py-1 rounded-full font-bold cursor-pointer ${
+                          highlighterWidth === w.value
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {w.label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+
+              {/* 消しゴムサブバー */}
+              {activeTool === 'eraser' && (
+                <>
+                  <span className="text-slate-500 shrink-0">
+                    なぞったペン・蛍光ペンのストロークを消去します
+                  </span>
+                  {currentPage && currentPage.strokes.length > 0 && (
                     <button
-                      key={c.value}
                       type="button"
-                      title={`蛍光ペン: ${c.label}`}
-                      aria-label={`蛍光ペン: ${c.label}`}
-                      onClick={() => setHighlighterColor(c.value)}
-                      style={{ backgroundColor: c.value }}
-                      className={`w-5 h-5 rounded-full border border-black/10 cursor-pointer transition-transform ${
-                        highlighterColor === c.value
-                          ? 'ring-2 ring-offset-2 ring-slate-800 scale-110'
-                          : 'opacity-80 hover:opacity-100'
-                      }`}
-                    />
-                  ))}
-                </div>
-
-                <span className="w-px h-4 bg-slate-300 shrink-0" />
-
-                <div className="flex items-center gap-1 shrink-0">
-                  {HIGHLIGHTER_WIDTH_PRESETS.map((w) => (
-                    <button
-                      key={w.value}
-                      type="button"
-                      onClick={() => setHighlighterWidth(w.value)}
-                      className={`px-2.5 py-1 rounded-full font-bold cursor-pointer ${
-                        highlighterWidth === w.value
-                          ? 'bg-slate-900 text-white'
-                          : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
-                      }`}
+                      onClick={() =>
+                        handleCommitPageChange(currentPage.id, (prev) => ({
+                          ...prev,
+                          strokes: [],
+                        }))
+                      }
+                      className="px-2.5 py-1 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-semibold cursor-pointer shrink-0"
                     >
-                      {w.label}
+                      このページのインクを全消去
                     </button>
-                  ))}
-                </div>
-              </>
-            )}
+                  )}
+                </>
+              )}
 
-            {/* 消しゴムサブバー */}
-            {activeTool === 'eraser' && (
-              <>
-                <span className="text-slate-500 shrink-0">
-                  なぞったペン・蛍光ペンのストロークを消去します
-                </span>
-                {currentPage && currentPage.strokes.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleCommitPageChange(currentPage.id, (prev) => ({
-                        ...prev,
-                        strokes: [],
-                      }))
-                    }
-                    className="px-2.5 py-1 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-semibold cursor-pointer shrink-0"
-                  >
-                    このページのインクを全消去
-                  </button>
+              {/* Apple Pencil優先モード時の分かりやすいワンタップ解除チップ */}
+              {fingerScrollOnly &&
+                (activeTool === 'tape' ||
+                  activeTool === 'pen' ||
+                  activeTool === 'highlighter' ||
+                  activeTool === 'eraser') && (
+                  <>
+                    <span className="w-px h-4 bg-slate-300 shrink-0" />
+                    <button
+                      type="button"
+                      onClick={() => handleToggleFingerScrollOnly(false)}
+                      title="現在Apple Pencil優先のため指での描画が無効です。タップすると指でも描けるようになります"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-bold cursor-pointer shrink-0"
+                    >
+                      <span>ペン優先中（解除）</span>
+                    </button>
+                  </>
                 )}
-              </>
-            )}
-
+            </div>
           </div>
         )}
       </header>
@@ -1795,13 +2076,14 @@ export function NotebookScreen({
             top: `${selectionPopup.top}px`,
             left: `${selectionPopup.left}px`,
           }}
-          className="fixed -translate-x-1/2 z-50 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-slate-900/95 text-white shadow-xl border border-white/10 text-xs whitespace-nowrap no-print"
+          className="fixed -translate-x-1/2 z-50 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-slate-900/95 text-white shadow-xl border border-white/10 text-xs whitespace-nowrap no-print"
         >
           <button
             type="button"
             onMouseDown={keepEditorSelection}
+            onPointerDown={keepEditorSelection}
             onClick={() => void handleCopySelectedText()}
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full hover:bg-white/15 font-bold cursor-pointer transition-colors"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full hover:bg-white/15 font-bold cursor-pointer transition-colors"
           >
             <Copy className="w-3.5 h-3.5 text-sky-400" />
             <span>コピー</span>
@@ -1809,7 +2091,7 @@ export function NotebookScreen({
 
           <span className="w-px h-4 bg-white/20" />
 
-          <span className="inline-flex items-center gap-1 text-[11px] text-slate-300 font-semibold pl-1">
+          <span className="inline-flex items-center gap-1 text-[11px] text-slate-300 font-semibold pl-0.5">
             <Sticker className="w-3.5 h-3.5 text-amber-400" />
             <span>テープ:</span>
           </span>
@@ -1821,9 +2103,10 @@ export function NotebookScreen({
               title={`${TAPE_PALETTE[tc].label}色のテープで隠す`}
               aria-label={`${TAPE_PALETTE[tc].label}色のテープで隠す`}
               onMouseDown={keepEditorSelection}
+              onPointerDown={keepEditorSelection}
               onClick={() => handleMaskSelectedText(tc)}
               style={{ backgroundColor: TAPE_PALETTE[tc].swatch }}
-              className="w-5 h-5 rounded-full border border-white/50 hover:scale-110 transition-transform cursor-pointer"
+              className="w-6 h-6 rounded-full border border-white/50 hover:scale-110 transition-transform cursor-pointer"
             />
           ))}
         </div>
@@ -1850,14 +2133,13 @@ export function NotebookScreen({
       {/* メイン紙キャンバス領域（ズーム倍率に応じて実幅をダイレクト更新・transformによる位置ズレゼロ） */}
       <main
         ref={scrollContainerRef}
-        onPointerDown={() => {
-          isPointerSelectingRef.current = true;
+        onPointerDown={(e) => {
+          if (e.pointerType === 'mouse') {
+            isPointerSelectingRef.current = true;
+          }
         }}
         onScroll={() => setSelectionPopup(null)}
         onWheel={handleWheel}
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
         className="notebook-scroll-area flex-1 overflow-auto px-2 sm:px-6 pt-12 pb-7"
       >
         <div
@@ -1933,7 +2215,7 @@ export function NotebookScreen({
       {/* 印刷／PDF保存オプションモーダル */}
       {printDialogOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4 no-print">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-5">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full max-h-[85dvh] overflow-y-auto p-6 space-y-5">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">
                 印刷 ／ PDF保存オプション

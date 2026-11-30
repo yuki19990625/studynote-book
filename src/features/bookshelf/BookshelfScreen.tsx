@@ -419,7 +419,7 @@ export function BookshelfScreen({
   };
 
   return (
-    <div className="min-h-screen bg-[#f6f7f9] text-slate-800 flex flex-col">
+    <div className="min-h-screen supports-[min-height:100dvh]:min-h-[100dvh] bg-[#f6f7f9] text-slate-800 flex flex-col">
       {/* シンプルな上部ヘッダー */}
       <header className="sticky top-0 z-30 h-16 bg-white/90 backdrop-blur-md border-b border-slate-200/80 px-5 sm:px-8 flex items-center justify-between gap-4">
         {/* アプリ名 */}
@@ -712,7 +712,7 @@ export function BookshelfScreen({
                       setOpenCardMenuId(menuOpen ? null : folder.id);
                     }}
                     aria-label="フォルダメニュー"
-                    className="p-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer shrink-0"
+                    className="p-2 -mr-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer shrink-0"
                   >
                     <MoreHorizontal className="w-4 h-4" />
                   </button>
@@ -855,7 +855,7 @@ export function BookshelfScreen({
                       setOpenCardMenuId(menuOpen ? null : nb.id);
                     }}
                     aria-label="ノートメニュー"
-                    className="p-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer shrink-0"
+                    className="p-2 -mr-1 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer shrink-0"
                   >
                     <MoreHorizontal className="w-4 h-4" />
                   </button>
@@ -924,7 +924,7 @@ export function BookshelfScreen({
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={(e) => void handleCreateNotebook(e)}
-            className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full p-6 space-y-5"
+            className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full max-h-[85dvh] overflow-y-auto p-6 space-y-5"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">
@@ -1031,7 +1031,7 @@ export function BookshelfScreen({
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={(e) => void handleCreateFolder(e)}
-            className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full p-6 space-y-5"
+            className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full max-h-[85dvh] overflow-y-auto p-6 space-y-5"
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">
@@ -1096,7 +1096,7 @@ export function BookshelfScreen({
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
           <form
             onSubmit={(e) => void handleSubmitRename(e)}
-            className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full p-6 space-y-4"
+            className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full max-h-[85dvh] overflow-y-auto p-6 space-y-4"
           >
             <h2 className="text-base font-bold text-slate-900">名前を変更</h2>
             <input
@@ -1129,7 +1129,7 @@ export function BookshelfScreen({
       {/* モーダル4: フォルダ移動 */}
       {moveTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full p-6 space-y-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full max-h-[85dvh] overflow-y-auto p-6 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-bold text-slate-900">移動先を選択</h2>
               <button
@@ -1175,7 +1175,7 @@ export function BookshelfScreen({
       {/* モーダル5: 削除確認 */}
       {deleteTarget && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full p-6 space-y-4">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-sm w-full max-h-[85dvh] overflow-y-auto p-6 space-y-4">
             <h2 className="text-base font-bold text-slate-900">削除の確認</h2>
             <p className="text-sm text-slate-600 leading-relaxed">
               {deleteTarget.kind === 'folder'

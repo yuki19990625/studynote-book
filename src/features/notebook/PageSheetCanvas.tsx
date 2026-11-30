@@ -26,6 +26,26 @@ import {
 } from '../../types';
 import { sanitizeDocHtml } from '../../utils/docHtmlHelper';
 
+function safeSetPointerCapture(el: Element | null, pointerId: number): void {
+  if (!el) return;
+  try {
+    el.setPointerCapture(pointerId);
+  } catch {
+    // 合成イベントや既に解除済みのポインターIDは無視
+  }
+}
+
+function safeReleasePointerCapture(el: Element | null, pointerId: number): void {
+  if (!el) return;
+  try {
+    if (el.hasPointerCapture(pointerId)) {
+      el.releasePointerCapture(pointerId);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 export const TAPE_PALETTE: Record<
   TapeColor,
   {
@@ -398,8 +418,18 @@ function FloatingTextBoxItem({
   const boxEditorRef = useRef<HTMLDivElement | null>(null);
   const lastCommittedTextRef = useRef<string>('');
   const isComposingRef = useRef<boolean>(false);
+  const suppressBlurDeleteRef = useRef<boolean>(false);
   const saveTimerRef = useRef<number | null>(null);
   const boxIdRef = useRef<string | null>(null);
+
+  const markMiniBarInteraction = (e: ReactPointerEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    suppressBlurDeleteRef.current = true;
+    window.setTimeout(() => {
+      suppressBlurDeleteRef.current = false;
+    }, 350);
+  };
 
   const syncBoxEmpty = (el: HTMLDivElement) => {
     const plain = (el.innerText ?? '').replace(/\u200b/g, '').trim();
@@ -418,7 +448,12 @@ function FloatingTextBoxItem({
       const raw = (el.innerText ?? '').replace(/\u200b/g, '');
       const cleaned = raw.replace(/\r\n/g, '\n');
 
-      if (deleteIfEmpty && cleaned.trim() === '' && !isDraggingThisBox) {
+      if (
+        deleteIfEmpty &&
+        cleaned.trim() === '' &&
+        !isDraggingThisBox &&
+        !suppressBlurDeleteRef.current
+      ) {
         onDelete(textBox.id);
         return;
       }
@@ -566,12 +601,11 @@ function FloatingTextBoxItem({
             title="ドラッグしてテキストを移動"
             onMouseDown={(e) => e.preventDefault()}
             onPointerDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
+              markMiniBarInteraction(e);
               flushBoxText(false);
               onStartMove(e, textBox);
             }}
-            className="p-1 rounded hover:bg-slate-700 cursor-move text-slate-300 hover:text-white"
+            className="p-1.5 rounded hover:bg-slate-700 cursor-move touch-none text-slate-300 hover:text-white"
           >
             <GripHorizontal className="w-4 h-4" />
           </button>
@@ -580,8 +614,9 @@ function FloatingTextBoxItem({
             type="button"
             title="文字を小さく"
             onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={markMiniBarInteraction}
             onClick={() => onChangeFontSize(textBox.id, -3)}
-            className="p-1 rounded hover:bg-slate-700 cursor-pointer"
+            className="p-1.5 rounded hover:bg-slate-700 cursor-pointer"
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
@@ -592,8 +627,9 @@ function FloatingTextBoxItem({
             type="button"
             title="文字を大きく"
             onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={markMiniBarInteraction}
             onClick={() => onChangeFontSize(textBox.id, 3)}
-            className="p-1 rounded hover:bg-slate-700 cursor-pointer"
+            className="p-1.5 rounded hover:bg-slate-700 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
           </button>
@@ -606,9 +642,10 @@ function FloatingTextBoxItem({
               type="button"
               title={`文字色: ${c.label}`}
               onMouseDown={(e) => e.preventDefault()}
+              onPointerDown={markMiniBarInteraction}
               onClick={() => onChangeColor(textBox.id, c.value)}
               style={{ backgroundColor: c.value }}
-              className={`w-4 h-4 rounded-full border border-white/40 cursor-pointer ${
+              className={`w-5 h-5 rounded-full border border-white/40 cursor-pointer ${
                 textBox.color === c.value ? 'ring-2 ring-sky-400 scale-110' : ''
               }`}
             />
@@ -620,8 +657,9 @@ function FloatingTextBoxItem({
             type="button"
             title="テキストを削除"
             onMouseDown={(e) => e.preventDefault()}
+            onPointerDown={markMiniBarInteraction}
             onClick={() => onDelete(textBox.id)}
-            className="p-1 rounded text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+            className="p-1.5 rounded text-rose-400 hover:bg-rose-500/20 cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
           </button>
@@ -673,19 +711,20 @@ function FloatingTextBoxItem({
         }`}
       />
 
-      {/* 右端の幅リサイズハンドル（フロー外配置・ズレゼロ） */}
+      {/* 右端の幅リサイズハンドル（フロー外配置・ズレゼロ・指でも掴みやすいタッチ領域） */}
       {isBoxEditable && isSelected && (
         <div
           title="ドラッグして横幅を調整"
           onMouseDown={(e) => e.preventDefault()}
           onPointerDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
+            markMiniBarInteraction(e);
             flushBoxText(false);
             onStartResizeWidth(e, textBox);
           }}
-          className="absolute -right-2 top-1/2 -translate-y-1/2 w-3.5 h-8 rounded-full bg-sky-500 border-2 border-white shadow cursor-ew-resize no-print"
-        />
+          className="absolute -right-4 top-1/2 -translate-y-1/2 w-8 h-11 flex items-center justify-center touch-none cursor-ew-resize no-print"
+        >
+          <span className="w-3.5 h-8 rounded-full bg-sky-500 border-2 border-white shadow pointer-events-none" />
+        </div>
       )}
     </div>
   );
@@ -720,6 +759,11 @@ export function PageSheetCanvas({
   const activeStrokeRef = useRef<InkStroke | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
   const erasingIdsRef = useRef<Set<string>>(new Set());
+  const pendingPdfTapRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+  } | null>(null);
   const [eraserCursor, setEraserCursor] = useState<{
     xPct: number;
     yPct: number;
@@ -948,6 +992,25 @@ export function PageSheetCanvas({
     renderCanvas();
   }, [renderCanvas, sheetWidth]);
 
+  // 2本指ピンチ／スクロール開始時に、直前の1本指ストローク・テープ作成・PDFタップ誤爆を自動キャンセル
+  useEffect(() => {
+    const el = sheetRef.current;
+    if (!el) return;
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length < 2) return;
+      pendingPdfTapRef.current = null;
+      if (activeStrokeRef.current && activeStrokeRef.current.points.length <= 8) {
+        activeStrokeRef.current = null;
+        activePointerIdRef.current = null;
+        setIsPointerCapturingInk(false);
+        renderCanvas();
+      }
+      setTapeDrag((curr) => (curr?.kind === 'create' ? null : curr));
+    };
+    el.addEventListener('touchstart', onTouchStart, { passive: true });
+    return () => el.removeEventListener('touchstart', onTouchStart);
+  }, [renderCanvas]);
+
   // ズーム後の実描画サイズ(getBoundingClientRect)から正確な%座標を算出
   const clientToPct = (clientX: number, clientY: number) => {
     const el = sheetRef.current;
@@ -1034,9 +1097,10 @@ export function PageSheetCanvas({
     e: ReactPointerEvent<HTMLCanvasElement>,
   ) => {
     if (!isInkTool) return;
+    if (!e.isPrimary) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
-    // 指タッチ時のパームリジェクション（指はスクロール＆ピンチズームに譲る）
+    // 指タッチ時のパームリジェクション（Apple Pencil優先設定ON時のみ指をスクロールへ譲る）
     if (e.pointerType === 'touch' && fingerScrollOnly) {
       return;
     }
@@ -1046,7 +1110,7 @@ export function PageSheetCanvas({
 
     e.preventDefault();
     e.stopPropagation();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(e.currentTarget, e.pointerId);
     activePointerIdRef.current = e.pointerId;
     setIsPointerCapturingInk(true);
     onFocusPage?.(page.id);
@@ -1115,9 +1179,7 @@ export function PageSheetCanvas({
 
   const handleCanvasPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
     if (activePointerIdRef.current !== e.pointerId) return;
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    }
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
 
     activePointerIdRef.current = null;
     setIsPointerCapturingInk(false);
@@ -1147,6 +1209,19 @@ export function PageSheetCanvas({
     } else {
       renderCanvas();
     }
+  };
+
+  const handleCanvasPointerCancel = (
+    e: ReactPointerEvent<HTMLCanvasElement>,
+  ) => {
+    if (activePointerIdRef.current !== e.pointerId) return;
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
+    activePointerIdRef.current = null;
+    activeStrokeRef.current = null;
+    erasingIdsRef.current.clear();
+    setIsPointerCapturingInk(false);
+    setEraserCursor(null);
+    renderCanvas();
   };
 
   // --- 自由配置テキストボックス 操作ハンドラ ---
@@ -1208,7 +1283,7 @@ export function PageSheetCanvas({
   ) => {
     const pos = clientToPct(e.clientX, e.clientY);
     if (!pos) return;
-    sheetRef.current?.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(sheetRef.current, e.pointerId);
     setSelectedTextBoxId(tb.id);
     setTextDrag({
       kind: 'move',
@@ -1230,7 +1305,7 @@ export function PageSheetCanvas({
   ) => {
     const pos = clientToPct(e.clientX, e.clientY);
     if (!pos) return;
-    sheetRef.current?.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(sheetRef.current, e.pointerId);
     setSelectedTextBoxId(tb.id);
     setTextDrag({
       kind: 'resize_w',
@@ -1248,32 +1323,17 @@ export function PageSheetCanvas({
 
   // --- シート上のマスキングテープ ＆ 自由テキストボックス 作成・移動・リサイズ ---
   const handleSheetPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!e.isPrimary) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
-    // 背景画像・PDFページ上でテキストツールを選んでいるときは、空き箇所タップで直接テキストボックスを配置
+    // 背景画像・PDFページ上でテキストツールを選んでいるときは、スクロール誤爆を防ぐためタップ完了時にボックス配置
     if (isTextTool && hasBackgroundMedia) {
       if (e.pointerType === 'touch' && fingerScrollOnly) return;
-      const pos = clientToPct(e.clientX, e.clientY);
-      if (!pos) return;
-      e.preventDefault();
-      onFocusPage?.(page.id);
-      const newX = clampPct(Math.min(76, Math.max(2, pos.xPct)));
-      const newY = clampPct(Math.min(92, Math.max(2, pos.yPct)));
-      const newTb: TextBoxItem = {
-        id: makeId('tb'),
-        x: newX,
-        y: newY,
-        width: clampPct(Math.min(58, Math.max(26, 96 - newX))),
-        text: '',
-        fontSize: textBoxDefaultSize,
-        color: textBoxDefaultColor,
+      pendingPdfTapRef.current = {
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
       };
-      onCommitPageChange(page.id, (prev) => ({
-        ...prev,
-        textBoxes: [...prev.textBoxes, newTb],
-      }));
-      setSelectedTextBoxId(newTb.id);
-      setAutoFocusTextBoxId(newTb.id);
       return;
     }
 
@@ -1286,7 +1346,7 @@ export function PageSheetCanvas({
     const pos = clientToPct(e.clientX, e.clientY);
     if (!pos) return;
     e.preventDefault();
-    e.currentTarget.setPointerCapture(e.pointerId);
+    safeSetPointerCapture(e.currentTarget, e.pointerId);
     onFocusPage?.(page.id);
     setSelectedTapeId(null);
     setTapeDrag({
@@ -1300,6 +1360,19 @@ export function PageSheetCanvas({
   };
 
   const handleSheetPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (
+      pendingPdfTapRef.current &&
+      pendingPdfTapRef.current.pointerId === e.pointerId
+    ) {
+      const dist = Math.hypot(
+        e.clientX - pendingPdfTapRef.current.startClientX,
+        e.clientY - pendingPdfTapRef.current.startClientY,
+      );
+      if (dist > 12) {
+        pendingPdfTapRef.current = null;
+      }
+    }
+
     if (tapeDrag && tapeDrag.pointerId === e.pointerId) {
       const pos = clientToPct(e.clientX, e.clientY);
       if (!pos) return;
@@ -1381,10 +1454,37 @@ export function PageSheetCanvas({
   };
 
   const handleSheetPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (tapeDrag && tapeDrag.pointerId === e.pointerId) {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
+    if (
+      pendingPdfTapRef.current &&
+      pendingPdfTapRef.current.pointerId === e.pointerId
+    ) {
+      pendingPdfTapRef.current = null;
+      const pos = clientToPct(e.clientX, e.clientY);
+      if (pos && isTextTool && hasBackgroundMedia) {
+        onFocusPage?.(page.id);
+        const newX = clampPct(Math.min(76, Math.max(2, pos.xPct)));
+        const newY = clampPct(Math.min(92, Math.max(2, pos.yPct)));
+        const newTb: TextBoxItem = {
+          id: makeId('tb'),
+          x: newX,
+          y: newY,
+          width: clampPct(Math.min(58, Math.max(26, 96 - newX))),
+          text: '',
+          fontSize: textBoxDefaultSize,
+          color: textBoxDefaultColor,
+        };
+        onCommitPageChange(page.id, (prev) => ({
+          ...prev,
+          textBoxes: [...prev.textBoxes, newTb],
+        }));
+        setSelectedTextBoxId(newTb.id);
+        setAutoFocusTextBoxId(newTb.id);
       }
+      return;
+    }
+
+    if (tapeDrag && tapeDrag.pointerId === e.pointerId) {
+      safeReleasePointerCapture(e.currentTarget, e.pointerId);
 
       if (tapeDrag.kind === 'create') {
         const left = Math.min(tapeDrag.startX, tapeDrag.currX);
@@ -1422,9 +1522,7 @@ export function PageSheetCanvas({
     }
 
     if (textDrag && textDrag.pointerId === e.pointerId) {
-      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-        e.currentTarget.releasePointerCapture(e.pointerId);
-      }
+      safeReleasePointerCapture(e.currentTarget, e.pointerId);
       if (textDrag.hasMoved && liveTextBoxes) {
         const movedById = new Map(liveTextBoxes.map((b) => [b.id, b]));
         onCommitPageChange(page.id, (prev) => ({
@@ -1442,6 +1540,21 @@ export function PageSheetCanvas({
     }
   };
 
+  const handleSheetPointerCancel = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (pendingPdfTapRef.current?.pointerId === e.pointerId) {
+      pendingPdfTapRef.current = null;
+    }
+    safeReleasePointerCapture(e.currentTarget, e.pointerId);
+    if (tapeDrag && tapeDrag.pointerId === e.pointerId) {
+      setLiveTapes(null);
+      setTapeDrag(null);
+    }
+    if (textDrag && textDrag.pointerId === e.pointerId) {
+      setLiveTextBoxes(null);
+      setTextDrag(null);
+    }
+  };
+
   return (
     <div
       ref={sheetRef}
@@ -1449,12 +1562,10 @@ export function PageSheetCanvas({
       onPointerDown={handleSheetPointerDown}
       onPointerMove={handleSheetPointerMove}
       onPointerUp={handleSheetPointerUp}
-      onPointerCancel={handleSheetPointerUp}
+      onPointerCancel={handleSheetPointerCancel}
       style={{
         touchAction:
-          activeTool === 'tape' && !fingerScrollOnly
-            ? 'none'
-            : 'pan-x pan-y pinch-zoom',
+          activeTool === 'tape' && !fingerScrollOnly ? 'none' : 'pan-x pan-y',
       }}
       className={`a4-sheet-container relative w-full aspect-[210/297] bg-white rounded-[3px] shadow-[0_2px_20px_rgba(15,23,42,0.10)] border border-slate-200/90 overflow-hidden print:shadow-none print:border-none print:rounded-none ${
         isTextTool
@@ -1508,6 +1619,7 @@ export function PageSheetCanvas({
         }}
         onKeyUp={onSelectionChangeInEditor}
         onMouseUp={onSelectionChangeInEditor}
+        onPointerUp={onSelectionChangeInEditor}
         onPaste={handleEditorPaste}
         style={{
           pointerEvents: isDocTextEditable ? 'auto' : 'none',
@@ -1607,13 +1719,13 @@ export function PageSheetCanvas({
         onPointerDown={handleCanvasPointerDown}
         onPointerMove={handleCanvasPointerMove}
         onPointerUp={handleCanvasPointerUp}
-        onPointerCancel={handleCanvasPointerUp}
+        onPointerCancel={handleCanvasPointerCancel}
         style={{
           touchAction: !isInkTool
             ? 'auto'
             : isPointerCapturingInk || !fingerScrollOnly
               ? 'none'
-              : 'pan-x pan-y pinch-zoom',
+              : 'pan-x pan-y',
         }}
         className={`absolute inset-0 z-20 block w-full h-full mix-blend-multiply ${
           isInkTool && !printMode
@@ -1741,11 +1853,12 @@ export function PageSheetCanvas({
                   'repeating-linear-gradient(-45deg, rgba(255,255,255,0.18) 0px, rgba(255,255,255,0.18) 7px, transparent 7px, transparent 14px)',
               }}
               onPointerDown={(e) => {
+                if (!e.isPrimary) return;
                 e.preventDefault();
                 e.stopPropagation();
                 const pos = clientToPct(e.clientX, e.clientY);
                 if (!pos) return;
-                sheetRef.current?.setPointerCapture(e.pointerId);
+                safeSetPointerCapture(sheetRef.current, e.pointerId);
                 setSelectedTapeId(tape.id);
                 setTapeDrag({
                   kind: 'move',
@@ -1773,7 +1886,7 @@ export function PageSheetCanvas({
                   onPointerDown={(e) => e.stopPropagation()}
                   className={`absolute right-0 ${
                     tape.y > 10 ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
-                  } flex items-center gap-1.5 px-2 py-1 rounded-xl bg-slate-900 text-white shadow-lg z-40 no-print`}
+                  } flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-slate-900 text-white shadow-lg z-40 no-print`}
                 >
                   {(['yellow', 'red', 'blue'] as TapeColor[]).map((tc) => (
                     <button
@@ -1789,12 +1902,12 @@ export function PageSheetCanvas({
                         }))
                       }
                       style={{ backgroundColor: TAPE_PALETTE[tc].swatch }}
-                      className={`w-4 h-4 rounded-full cursor-pointer ${
+                      className={`w-6 h-6 rounded-full cursor-pointer ${
                         safeColor === tc ? 'ring-2 ring-white scale-110' : ''
                       }`}
                     />
                   ))}
-                  <span className="w-px h-3.5 bg-slate-700 mx-0.5" />
+                  <span className="w-px h-4 bg-slate-700 mx-0.5" />
                   <button
                     type="button"
                     title="テープを削除"
@@ -1805,22 +1918,23 @@ export function PageSheetCanvas({
                         tapes: prev.tapes.filter((item) => item.id !== tape.id),
                       }));
                     }}
-                    className="p-0.5 text-rose-400 hover:text-rose-300 cursor-pointer"
+                    className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/20 hover:text-rose-300 cursor-pointer"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <Trash2 className="w-4 h-4" />
                   </button>
                 </div>
               )}
 
-              {/* 右下リサイズハンドル */}
+              {/* 右下リサイズハンドル（iPad指操作向け36×36pxタッチ領域） */}
               <div
                 title="ドラッグしてサイズ変更"
                 onPointerDown={(e) => {
+                  if (!e.isPrimary) return;
                   e.preventDefault();
                   e.stopPropagation();
                   const pos = clientToPct(e.clientX, e.clientY);
                   if (!pos) return;
-                  sheetRef.current?.setPointerCapture(e.pointerId);
+                  safeSetPointerCapture(sheetRef.current, e.pointerId);
                   setSelectedTapeId(tape.id);
                   setTapeDrag({
                     kind: 'resize',
@@ -1836,8 +1950,10 @@ export function PageSheetCanvas({
                     hasMoved: false,
                   });
                 }}
-                className="absolute -right-2 -bottom-2 w-4 h-4 rounded-full bg-white border-2 border-slate-900 shadow cursor-nwse-resize"
-              />
+                className="absolute -right-4 -bottom-4 w-9 h-9 flex items-center justify-center touch-none cursor-nwse-resize"
+              >
+                <span className="w-4 h-4 rounded-full bg-white border-2 border-slate-900 shadow pointer-events-none" />
+              </div>
             </div>
           );
         })}

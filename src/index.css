@@ -7,6 +7,11 @@
     height: 100%;
   }
 
+  html,
+  body {
+    overscroll-behavior: none;
+  }
+
   body {
     background-color: #f6f7f9;
     padding-top: env(safe-area-inset-top);
@@ -14,6 +19,34 @@
     padding-bottom: env(safe-area-inset-bottom);
     padding-left: env(safe-area-inset-left);
   }
+
+  button,
+  [role="button"] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  @media (pointer: coarse) {
+    input[type="text"],
+    input[type="search"],
+    textarea {
+      font-size: 16px;
+    }
+  }
+}
+
+.notebook-scroll-area {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 /* =========================================================
@@ -28,6 +61,7 @@
   container-type: inline-size;
   --ruled-top: 7.2cqw;
   --ruled-step: 3.8cqw;
+  -webkit-touch-callout: none;
 }
 
 .paper-ruled-lines {
@@ -66,6 +100,7 @@
   overflow-wrap: break-word;
   overflow: hidden;
   caret-color: #0284c7;
+  -webkit-touch-callout: default;
 }
 
 .word-doc-layer[data-empty="true"][contenteditable="true"]::before {
@@ -146,6 +181,7 @@
   line-height: 1;
   text-size-adjust: none;
   forced-color-adjust: none;
+  -webkit-touch-callout: default;
 }
 
 .pdf-text-layer span {
@@ -187,6 +223,7 @@
   word-break: break-word;
   overflow-wrap: break-word;
   caret-color: #0284c7;
+  -webkit-touch-callout: default;
 }
 
 .floating-textbox-content p,

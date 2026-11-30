@@ -246,7 +246,7 @@ export function PageThumbnailsDrawer({
                         disabled={idx === 0}
                         onClick={() => void onMovePage(idx, -1)}
                         title="前へ移動"
-                        className="p-1 rounded hover:bg-slate-200 disabled:opacity-30 cursor-pointer"
+                        className="p-1.5 rounded hover:bg-slate-200 disabled:opacity-30 cursor-pointer"
                       >
                         <ArrowLeft className="w-3.5 h-3.5" />
                       </button>
@@ -255,7 +255,7 @@ export function PageThumbnailsDrawer({
                         disabled={idx === pages.length - 1}
                         onClick={() => void onMovePage(idx, 1)}
                         title="後ろへ移動"
-                        className="p-1 rounded hover:bg-slate-200 disabled:opacity-30 cursor-pointer"
+                        className="p-1.5 rounded hover:bg-slate-200 disabled:opacity-30 cursor-pointer"
                       >
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
@@ -264,7 +264,7 @@ export function PageThumbnailsDrawer({
                           type="button"
                           onClick={() => void onDeletePage(p.id)}
                           title="このページを削除"
-                          className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                          className="p-1.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
