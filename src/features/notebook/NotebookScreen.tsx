@@ -22,6 +22,7 @@ import {
   Redo2,
   Rows3,
   Square,
+  Stamp,
   Sticker,
   Type,
   Undo2,
@@ -46,6 +47,7 @@ import type {
   Notebook,
   NotebookPage,
   PaperTemplate,
+  StampKind,
   TapeColor,
   TapePrintMode,
   TextBoxItem,
@@ -92,6 +94,19 @@ const HIGHLIGHTER_WIDTH_PRESETS = [
   { value: 13, label: '極太' },
 ];
 
+const STAMP_COLOR_PRESETS = [
+  { value: '#ef4444', label: '赤' },
+  { value: '#2563eb', label: '青' },
+  { value: '#16a34a', label: '緑' },
+  { value: '#0f172a', label: '黒' },
+];
+
+const STAMP_SIZE_PRESETS = [
+  { value: 4.5, label: '小' },
+  { value: 6.8, label: '中' },
+  { value: 9.8, label: '大' },
+];
+
 type BlockHeadingTag = 'H1' | 'H2' | 'P';
 
 const FINGER_SCROLL_STORAGE_KEY = 'studynote_finger_scroll_only_v1';
@@ -121,11 +136,11 @@ interface HistoryEntry {
   pageId: string;
   before: Pick<
     NotebookPage,
-    'docHtml' | 'strokes' | 'tapes' | 'textBoxes' | 'template'
+    'docHtml' | 'strokes' | 'tapes' | 'textBoxes' | 'stamps' | 'template'
   >;
   after: Pick<
     NotebookPage,
-    'docHtml' | 'strokes' | 'tapes' | 'textBoxes' | 'template'
+    'docHtml' | 'strokes' | 'tapes' | 'textBoxes' | 'stamps' | 'template'
   >;
 }
 
@@ -163,6 +178,15 @@ export function NotebookScreen({
   );
   const [highlighterWidth, setHighlighterWidth] = useState<number>(
     HIGHLIGHTER_WIDTH_PRESETS[1].value,
+  );
+
+  // 4-B. ○・×スタンプ設定
+  const [stampKind, setStampKind] = useState<StampKind>('circle');
+  const [stampColor, setStampColor] = useState<string>(
+    STAMP_COLOR_PRESETS[0].value,
+  );
+  const [stampSize, setStampSize] = useState<number>(
+    STAMP_SIZE_PRESETS[1].value,
   );
 
   // 5. テキスト書式＆自由テキスト枠設定
@@ -514,6 +538,7 @@ export function NotebookScreen({
           strokes: structuredClone(current.strokes),
           tapes: structuredClone(current.tapes),
           textBoxes: structuredClone(current.textBoxes),
+          stamps: structuredClone(current.stamps ?? []),
           template: current.template,
         };
 
@@ -528,6 +553,7 @@ export function NotebookScreen({
           strokes: structuredClone(nextPage.strokes),
           tapes: structuredClone(nextPage.tapes),
           textBoxes: structuredClone(nextPage.textBoxes),
+          stamps: structuredClone(nextPage.stamps ?? []),
           template: nextPage.template,
         };
 
@@ -540,6 +566,8 @@ export function NotebookScreen({
           beforeSnap.strokes.length === afterSnap.strokes.length &&
           JSON.stringify(beforeSnap.textBoxes) ===
             JSON.stringify(afterSnap.textBoxes) &&
+          JSON.stringify(beforeSnap.stamps) ===
+            JSON.stringify(afterSnap.stamps) &&
           beforeSnap.template === afterSnap.template &&
           beforeSnap.tapes.length === afterSnap.tapes.length &&
           beforeSnap.tapes.every(
@@ -1085,6 +1113,7 @@ export function NotebookScreen({
       strokes: [],
       tapes: [],
       textBoxes: [],
+      stamps: [],
       createdAt: now,
       updatedAt: now,
     };
@@ -1112,6 +1141,7 @@ export function NotebookScreen({
       strokes: [],
       tapes: [],
       textBoxes: [],
+      stamps: [],
       createdAt: now + idx,
       updatedAt: now + idx,
     }));
@@ -1488,6 +1518,28 @@ export function NotebookScreen({
             >
               <Type className="w-4 h-4" />
               <span className="hidden lg:inline">テキスト</span>
+            </button>
+
+            {/* 7. ○・×スタンプ */}
+            <button
+              type="button"
+              onClick={() => setActiveTool('stamp')}
+              title="○・×スタンプ（ページをタップして押す・ドラッグで移動）"
+              aria-label="スタンプ"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                activeTool === 'stamp'
+                  ? 'bg-slate-900 text-white shadow-xs ring-2 ring-slate-900/20'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/70'
+              }`}
+            >
+              <Stamp className="w-4 h-4" />
+              <span
+                style={{ color: stampColor }}
+                className="text-[11px] font-black leading-none bg-white/90 rounded-full w-4 h-4 inline-flex items-center justify-center border border-black/10"
+              >
+                {stampKind === 'circle' ? '○' : '×'}
+              </span>
+              <span className="hidden lg:inline">スタンプ</span>
             </button>
           </div>
 
@@ -2058,12 +2110,102 @@ export function NotebookScreen({
                 </>
               )}
 
+              {/* ○・×スタンプサブバー */}
+              {activeTool === 'stamp' && (
+                <>
+                  <div className="inline-flex items-center bg-white rounded-full p-0.5 border border-slate-200 shrink-0">
+                    <button
+                      type="button"
+                      aria-label="○スタンプ"
+                      onClick={() => setStampKind('circle')}
+                      className={`px-3 py-1 rounded-full font-black text-sm leading-none transition-colors cursor-pointer ${
+                        stampKind === 'circle'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      ○
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="×スタンプ"
+                      onClick={() => setStampKind('cross')}
+                      className={`px-3 py-1 rounded-full font-black text-sm leading-none transition-colors cursor-pointer ${
+                        stampKind === 'cross'
+                          ? 'bg-slate-900 text-white'
+                          : 'text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      ×
+                    </button>
+                  </div>
+
+                  <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {STAMP_COLOR_PRESETS.map((c) => (
+                      <button
+                        key={c.value}
+                        type="button"
+                        title={`スタンプ色: ${c.label}`}
+                        aria-label={`スタンプ色: ${c.label}`}
+                        onClick={() => setStampColor(c.value)}
+                        style={{ backgroundColor: c.value }}
+                        className={`w-5 h-5 rounded-full cursor-pointer transition-transform ${
+                          stampColor === c.value
+                            ? 'ring-2 ring-offset-2 ring-sky-500 scale-110'
+                            : 'opacity-75 hover:opacity-100'
+                        }`}
+                      />
+                    ))}
+                  </div>
+
+                  <span className="w-px h-4 bg-slate-300 shrink-0" />
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {STAMP_SIZE_PRESETS.map((s) => (
+                      <button
+                        key={s.value}
+                        type="button"
+                        onClick={() => setStampSize(s.value)}
+                        className={`px-2.5 py-1 rounded-full font-bold cursor-pointer ${
+                          stampSize === s.value
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {currentPage && (currentPage.stamps?.length ?? 0) > 0 && (
+                    <>
+                      <span className="w-px h-4 bg-slate-300 shrink-0" />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCommitPageChange(currentPage.id, (prev) => ({
+                            ...prev,
+                            stamps: [],
+                          }))
+                        }
+                        className="px-2.5 py-1 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 font-semibold cursor-pointer shrink-0"
+                      >
+                        このページのスタンプを全消去
+                      </button>
+                    </>
+                  )}
+                </>
+              )}
+
               {/* Apple Pencil優先モード時の分かりやすいワンタップ解除チップ */}
               {fingerScrollOnly &&
                 (activeTool === 'tape' ||
                   activeTool === 'pen' ||
                   activeTool === 'highlighter' ||
-                  activeTool === 'eraser') && (
+                  activeTool === 'eraser' ||
+                  activeTool === 'stamp') && (
                   <>
                     <span className="w-px h-4 bg-slate-300 shrink-0" />
                     <button
@@ -2191,6 +2333,9 @@ export function NotebookScreen({
                 highlighterColor={highlighterColor}
                 highlighterWidth={highlighterWidth}
                 tapeColor={tapeColor}
+                stampKind={stampKind}
+                stampColor={stampColor}
+                stampSize={stampSize}
                 textBoxDefaultColor={textBoxDefaultColor}
                 textBoxDefaultSize={textBoxDefaultSize}
                 requestedFocusTextBoxId={requestedFocusTextBoxId}

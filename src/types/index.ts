@@ -1,12 +1,14 @@
 export type PaperTemplate = 'blank' | 'ruled' | 'grid';
 export type TapeColor = 'yellow' | 'red' | 'blue';
+export type StampKind = 'circle' | 'cross';
 export type ActiveTool =
   | 'view'
   | 'tape'
   | 'pen'
   | 'highlighter'
   | 'eraser'
-  | 'text';
+  | 'text'
+  | 'stamp';
 
 /** A4縦 (1 : √2) の固定論理キャンバス基準サイズ */
 export const PAGE_BASE_WIDTH = 1000;
@@ -65,6 +67,15 @@ export interface TextBoxItem {
   color: string;
 }
 
+export interface StampItem {
+  id: string;
+  kind: StampKind;
+  x: number; // 中心X座標 0..100 (%)
+  y: number; // 中心Y座標 0..100 (%)
+  size: number; // シート幅に対する %
+  color: string; // HEXカラー
+}
+
 export interface PdfTextItem {
   str: string;
   x: number; // PDFページ幅に対する % (0..100)
@@ -93,6 +104,8 @@ export interface NotebookPage {
   tapes: MaskingTape[];
   /** 旧バージョン互換用 */
   textBoxes: TextBoxItem[];
+  /** ○・×採点スタンプ */
+  stamps?: StampItem[];
   createdAt: number;
   updatedAt: number;
 }

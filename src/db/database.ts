@@ -111,6 +111,7 @@ export async function createNotebookWithPages(params: {
     strokes: [],
     tapes: [],
     textBoxes: [],
+    stamps: [],
     createdAt: now + idx,
     updatedAt: now + idx,
   }));
@@ -222,13 +223,17 @@ export async function importSimpleBackupJson(rawText: string): Promise<{
   const folders = Array.isArray(data.folders) ? data.folders : [];
 
   const normalizedPages: NotebookPage[] = data.pages.map((p) => {
-    if (!p.docHtml && p.textBoxes && p.textBoxes.length > 0) {
+    const base = {
+      ...p,
+      stamps: Array.isArray(p.stamps) ? p.stamps : [],
+    };
+    if (!base.docHtml && base.textBoxes && base.textBoxes.length > 0) {
       return {
-        ...p,
-        docHtml: legacyTextBoxesToHtml(p.textBoxes),
+        ...base,
+        docHtml: legacyTextBoxesToHtml(base.textBoxes),
       };
     }
-    return p;
+    return base;
   });
 
   await db.transaction(

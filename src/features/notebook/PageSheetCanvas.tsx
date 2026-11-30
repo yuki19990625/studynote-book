@@ -19,6 +19,8 @@ import {
   type MaskingTape,
   type NotebookPage,
   type PaperTemplate,
+  type StampItem,
+  type StampKind,
   type StrokePoint,
   type TapeColor,
   type TapePrintMode,
@@ -106,6 +108,13 @@ export const TEXT_BOX_COLOR_PRESETS = [
   { value: '#dc2626', label: '赤' },
   { value: '#2563eb', label: '青' },
   { value: '#059669', label: '緑' },
+] as const;
+
+const STAMP_MINI_COLOR_PRESETS = [
+  { value: '#ef4444', label: '赤' },
+  { value: '#2563eb', label: '青' },
+  { value: '#16a34a', label: '緑' },
+  { value: '#0f172a', label: '黒' },
 ] as const;
 
 /**
@@ -293,6 +302,9 @@ export interface PageSheetCanvasProps {
   highlighterColor: string;
   highlighterWidth: number;
   tapeColor: TapeColor;
+  stampKind: StampKind;
+  stampColor: string;
+  stampSize: number;
   textBoxDefaultColor: string;
   textBoxDefaultSize: number;
   requestedFocusTextBoxId?: string | null;
@@ -353,6 +365,17 @@ type TextDragState = {
   origY: number;
   origW: number;
   initialSnapshot: TextBoxItem[];
+  hasMoved: boolean;
+};
+
+type StampDragState = {
+  pointerId: number;
+  stampId: string;
+  startX: number;
+  startY: number;
+  origX: number;
+  origY: number;
+  initialSnapshot: StampItem[];
   hasMoved: boolean;
 };
 
@@ -751,6 +774,9 @@ export function PageSheetCanvas({
   highlighterColor,
   highlighterWidth,
   tapeColor,
+  stampKind,
+  stampColor,
+  stampSize,
   textBoxDefaultColor,
   textBoxDefaultSize,
   requestedFocusTextBoxId,
@@ -778,13 +804,18 @@ export function PageSheetCanvas({
     startClientX: number;
     startClientY: number;
   } | null>(null);
+  const pendingStampTapRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+  } | null>(null);
   const [eraserCursor, setEraserCursor] = useState<{
     xPct: number;
     yPct: number;
   } | null>(null);
   const [isPointerCapturingInk, setIsPointerCapturingInk] = useState(false);
 
-  // テープ＆自由配置テキストボックスのローカル状態
+  // テープ＆自由配置テキストボックス＆スタンプのローカル状態
   const [liveTapes, setLiveTapes] = useState<MaskingTape[] | null>(null);
   const [tapeDrag, setTapeDrag] = useState<TapeDragState | null>(null);
   const [selectedTapeId, setSelectedTapeId] = useState<string | null>(null);
@@ -800,8 +831,13 @@ export function PageSheetCanvas({
     null,
   );
 
+  const [liveStamps, setLiveStamps] = useState<StampItem[] | null>(null);
+  const [stampDrag, setStampDrag] = useState<StampDragState | null>(null);
+  const [selectedStampId, setSelectedStampId] = useState<string | null>(null);
+
   const effectiveTapes = liveTapes ?? page.tapes;
   const effectiveTextBoxes = liveTextBoxes ?? page.textBoxes;
+  const effectiveStamps = liveStamps ?? page.stamps ?? [];
 
   const isTextTool = activeTool === 'text' && !printMode;
   const hasBackgroundMedia = Boolean(page.backgroundDataUrl);
@@ -934,10 +970,12 @@ export function PageSheetCanvas({
   // ツール切替時に選択枠をクリア
   useEffect(() => {
     if (activeTool !== 'tape') setSelectedTapeId(null);
+    if (activeTool !== 'stamp') setSelectedStampId(null);
     if (activeTool !== 'text') {
       setSelectedTextBoxId(null);
       setAutoFocusTextBoxId(null);
     }
+    pendingStampTapRef.current = null;
     setEraserCursor(null);
   }, [activeTool]);
 
@@ -951,23 +989,39 @@ export function PageSheetCanvas({
     }
   }, [requestedFocusTextBoxId, page.textBoxes]);
 
-  // 選択中テープの Delete / Backspace キー削除
+  // 選択中テープ・スタンプの Delete / Backspace キー削除
   useEffect(() => {
-    if (activeTool !== 'tape' || !selectedTapeId) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        e.preventDefault();
-        const targetId = selectedTapeId;
-        setSelectedTapeId(null);
-        onCommitPageChange(page.id, (prev) => ({
-          ...prev,
-          tapes: prev.tapes.filter((t) => t.id !== targetId),
-        }));
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTool, selectedTapeId, page.id, onCommitPageChange]);
+    if (activeTool === 'tape' && selectedTapeId) {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          const targetId = selectedTapeId;
+          setSelectedTapeId(null);
+          onCommitPageChange(page.id, (prev) => ({
+            ...prev,
+            tapes: prev.tapes.filter((t) => t.id !== targetId),
+          }));
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }
+    if (activeTool === 'stamp' && selectedStampId) {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          const targetId = selectedStampId;
+          setSelectedStampId(null);
+          onCommitPageChange(page.id, (prev) => ({
+            ...prev,
+            stamps: (prev.stamps ?? []).filter((s) => s.id !== targetId),
+          }));
+        }
+      };
+      window.addEventListener('keydown', onKeyDown);
+      return () => window.removeEventListener('keydown', onKeyDown);
+    }
+  }, [activeTool, selectedTapeId, selectedStampId, page.id, onCommitPageChange]);
 
   // 高解像度 Canvas 描画（③手書きレイヤー）
   const renderCanvas = useCallback(() => {
@@ -1020,6 +1074,7 @@ export function PageSheetCanvas({
         return;
       }
       pendingPdfTapRef.current = null;
+      pendingStampTapRef.current = null;
       if (activeStrokeRef.current && activeStrokeRef.current.points.length <= 8) {
         activeStrokeRef.current = null;
         activePointerIdRef.current = null;
@@ -1058,14 +1113,20 @@ export function PageSheetCanvas({
     };
   }, [isInkTool, fingerScrollOnly]);
 
-  // テープ編集モード時もApple Pencil操作中は画面スクロールを抑止
+  // テープ・スタンプ編集モード時もApple Pencil操作中は画面スクロールを抑止
   useEffect(() => {
     const sheet = sheetRef.current;
-    if (!sheet || activeTool !== 'tape') return;
+    if (!sheet || (activeTool !== 'tape' && activeTool !== 'stamp')) return;
 
     const handleTouchBlockScroll = (e: TouchEvent) => {
       const isStylus =
         hasStylusTouch(e) || activeSheetPointerTypeRef.current === 'pen';
+      if (activeTool === 'stamp') {
+        if (isStylus) {
+          if (e.cancelable) e.preventDefault();
+        }
+        return;
+      }
       if (isStylus || (!fingerScrollOnly && e.touches.length === 1)) {
         if (e.cancelable) e.preventDefault();
       }
@@ -1443,6 +1504,17 @@ export function PageSheetCanvas({
       return;
     }
 
+    // スタンプツール選択時はスクロール誤爆を防ぐためタップ完了時に○・×スタンプを押す
+    if (activeTool === 'stamp') {
+      if (e.pointerType === 'touch' && fingerScrollOnly) return;
+      pendingStampTapRef.current = {
+        pointerId: e.pointerId,
+        startClientX: e.clientX,
+        startClientY: e.clientY,
+      };
+      return;
+    }
+
     // 暗記モードおよび通常ページのページ入力時はシート側のドラッグ処理を動かさない（ネイティブ選択や誤操作防止）
     if (activeTool !== 'tape') {
       return;
@@ -1478,6 +1550,36 @@ export function PageSheetCanvas({
       if (dist > 12) {
         pendingPdfTapRef.current = null;
       }
+    }
+
+    if (
+      pendingStampTapRef.current &&
+      pendingStampTapRef.current.pointerId === e.pointerId
+    ) {
+      const dist = Math.hypot(
+        e.clientX - pendingStampTapRef.current.startClientX,
+        e.clientY - pendingStampTapRef.current.startClientY,
+      );
+      if (dist > 12) {
+        pendingStampTapRef.current = null;
+      }
+    }
+
+    if (stampDrag && stampDrag.pointerId === e.pointerId) {
+      const pos = clientToPct(e.clientX, e.clientY);
+      if (!pos) return;
+      e.preventDefault();
+      const dx = pos.xPct - stampDrag.startX;
+      const dy = pos.yPct - stampDrag.startY;
+      const nx = clampPct(Math.max(2, Math.min(98, stampDrag.origX + dx)));
+      const ny = clampPct(Math.max(2, Math.min(98, stampDrag.origY + dy)));
+      setStampDrag({ ...stampDrag, hasMoved: true });
+      setLiveStamps(
+        stampDrag.initialSnapshot.map((s) =>
+          s.id === stampDrag.stampId ? { ...s, x: nx, y: ny } : s,
+        ),
+      );
+      return;
     }
 
     if (tapeDrag && tapeDrag.pointerId === e.pointerId) {
@@ -1561,6 +1663,46 @@ export function PageSheetCanvas({
   };
 
   const handleSheetPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (
+      pendingStampTapRef.current &&
+      pendingStampTapRef.current.pointerId === e.pointerId
+    ) {
+      pendingStampTapRef.current = null;
+      const pos = clientToPct(e.clientX, e.clientY);
+      if (pos && activeTool === 'stamp') {
+        onFocusPage?.(page.id);
+        const created: StampItem = {
+          id: makeId('stp'),
+          kind: stampKind,
+          x: clampPct(Math.max(2, Math.min(98, pos.xPct))),
+          y: clampPct(Math.max(2, Math.min(98, pos.yPct))),
+          size: stampSize,
+          color: stampColor,
+        };
+        onCommitPageChange(page.id, (prev) => ({
+          ...prev,
+          stamps: [...(prev.stamps ?? []), created],
+        }));
+        setSelectedStampId(created.id);
+      }
+      return;
+    }
+
+    if (stampDrag && stampDrag.pointerId === e.pointerId) {
+      safeReleasePointerCapture(e.currentTarget, e.pointerId);
+      activeSheetPointerTypeRef.current = null;
+      if (stampDrag.hasMoved && liveStamps) {
+        const finalStamps = liveStamps;
+        onCommitPageChange(page.id, (prev) => ({
+          ...prev,
+          stamps: finalStamps,
+        }));
+      }
+      setLiveStamps(null);
+      setStampDrag(null);
+      return;
+    }
+
     if (
       pendingPdfTapRef.current &&
       pendingPdfTapRef.current.pointerId === e.pointerId
@@ -1652,7 +1794,15 @@ export function PageSheetCanvas({
     if (pendingPdfTapRef.current?.pointerId === e.pointerId) {
       pendingPdfTapRef.current = null;
     }
+    if (pendingStampTapRef.current?.pointerId === e.pointerId) {
+      pendingStampTapRef.current = null;
+    }
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
+    if (stampDrag && stampDrag.pointerId === e.pointerId) {
+      activeSheetPointerTypeRef.current = null;
+      setLiveStamps(null);
+      setStampDrag(null);
+    }
     if (tapeDrag && tapeDrag.pointerId === e.pointerId) {
       activeSheetPointerTypeRef.current = null;
       setLiveTapes(null);
@@ -1681,7 +1831,7 @@ export function PageSheetCanvas({
           ? 'select-text cursor-text'
           : isPdfTextSelectable
             ? 'select-text'
-            : activeTool === 'tape'
+            : activeTool === 'tape' || activeTool === 'stamp'
               ? 'select-none cursor-crosshair'
               : 'select-none'
       }`}
@@ -1856,6 +2006,230 @@ export function PageSheetCanvas({
           }}
           className="absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-slate-700 bg-white/60 pointer-events-none z-30 shadow"
         />
+      )}
+
+      {/* ③-B ○・×採点スタンプレイヤー（cqw/比率ベースでズーム時も位置ズレゼロ・印刷対応） */}
+      {effectiveStamps.length > 0 && (
+        <div
+          aria-label={`ページ ${pageNumber} スタンプ`}
+          className="absolute inset-0 z-[25] pointer-events-none"
+        >
+          {effectiveStamps.map((stamp) => {
+            const isStampTool = activeTool === 'stamp' && !printMode;
+            const isSelected = isStampTool && selectedStampId === stamp.id;
+            return (
+              <div
+                key={stamp.id}
+                data-stamp-id={stamp.id}
+                data-stamp-kind={stamp.kind}
+                style={{
+                  left: `${stamp.x}%`,
+                  top: `${stamp.y}%`,
+                  width: `${stamp.size}%`,
+                  aspectRatio: '1 / 1',
+                  transform: 'translate(-50%, -50%)',
+                }}
+                onPointerDown={(e) => {
+                  if (!isStampTool) return;
+                  if (e.pointerType !== 'pen' && !e.isPrimary) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const pos = clientToPct(e.clientX, e.clientY);
+                  if (!pos) return;
+                  safeSetPointerCapture(sheetRef.current, e.pointerId);
+                  activeSheetPointerTypeRef.current = e.pointerType;
+                  setSelectedStampId(stamp.id);
+                  setStampDrag({
+                    pointerId: e.pointerId,
+                    stampId: stamp.id,
+                    startX: pos.xPct,
+                    startY: pos.yPct,
+                    origX: stamp.x,
+                    origY: stamp.y,
+                    initialSnapshot: page.stamps ?? [],
+                    hasMoved: false,
+                  });
+                }}
+                className={`absolute rounded-full ${
+                  isStampTool
+                    ? 'pointer-events-auto cursor-move touch-none'
+                    : 'pointer-events-none'
+                } ${
+                  isSelected
+                    ? 'ring-2 ring-sky-500 ring-offset-2 bg-sky-50/20 z-30'
+                    : 'z-10'
+                }`}
+              >
+                {stamp.kind === 'circle' ? (
+                  <svg
+                    viewBox="0 0 100 100"
+                    className="w-full h-full overflow-visible pointer-events-none"
+                  >
+                    <circle
+                      cx="50"
+                      cy="50"
+                      r="37"
+                      fill="none"
+                      stroke={stamp.color}
+                      strokeWidth="11"
+                    />
+                  </svg>
+                ) : (
+                  <svg
+                    viewBox="0 0 100 100"
+                    className="w-full h-full overflow-visible pointer-events-none"
+                  >
+                    <line
+                      x1="20"
+                      y1="20"
+                      x2="80"
+                      y2="80"
+                      stroke={stamp.color}
+                      strokeWidth="11"
+                      strokeLinecap="round"
+                    />
+                    <line
+                      x1="80"
+                      y1="20"
+                      x2="20"
+                      y2="80"
+                      stroke={stamp.color}
+                      strokeWidth="11"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                )}
+
+                {/* 選択中スタンプの○⇔×切替・サイズ・色・削除ミニバー */}
+                {isSelected && (
+                  <div
+                    onPointerDown={(e) => e.stopPropagation()}
+                    className={`absolute left-1/2 -translate-x-1/2 ${
+                      stamp.y > 12 ? 'bottom-full mb-1.5' : 'top-full mt-1.5'
+                    } flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-900 text-white shadow-lg z-40 whitespace-nowrap text-xs no-print`}
+                  >
+                    <button
+                      type="button"
+                      title="○と×を切り替え"
+                      aria-label="○と×を切り替え"
+                      onClick={() =>
+                        onCommitPageChange(page.id, (prev) => ({
+                          ...prev,
+                          stamps: (prev.stamps ?? []).map((item) =>
+                            item.id === stamp.id
+                              ? {
+                                  ...item,
+                                  kind:
+                                    item.kind === 'circle' ? 'cross' : 'circle',
+                                }
+                              : item,
+                          ),
+                        }))
+                      }
+                      className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 font-black cursor-pointer"
+                    >
+                      {stamp.kind === 'circle' ? '○→×' : '×→○'}
+                    </button>
+
+                    <button
+                      type="button"
+                      title="スタンプを小さく"
+                      aria-label="スタンプを小さく"
+                      onClick={() =>
+                        onCommitPageChange(page.id, (prev) => ({
+                          ...prev,
+                          stamps: (prev.stamps ?? []).map((item) =>
+                            item.id === stamp.id
+                              ? {
+                                  ...item,
+                                  size: Number(
+                                    Math.max(3.0, item.size - 1.2).toFixed(1),
+                                  ),
+                                }
+                              : item,
+                          ),
+                        }))
+                      }
+                      className="p-1.5 rounded hover:bg-slate-700 cursor-pointer"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      type="button"
+                      title="スタンプを大きく"
+                      aria-label="スタンプを大きく"
+                      onClick={() =>
+                        onCommitPageChange(page.id, (prev) => ({
+                          ...prev,
+                          stamps: (prev.stamps ?? []).map((item) =>
+                            item.id === stamp.id
+                              ? {
+                                  ...item,
+                                  size: Number(
+                                    Math.min(18.0, item.size + 1.2).toFixed(1),
+                                  ),
+                                }
+                              : item,
+                          ),
+                        }))
+                      }
+                      className="p-1.5 rounded hover:bg-slate-700 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+
+                    <span className="w-px h-4 bg-slate-700 mx-0.5" />
+
+                    {STAMP_MINI_COLOR_PRESETS.map((c) => (
+                      <button
+                        key={c.value}
+                        type="button"
+                        title={`スタンプ色: ${c.label}`}
+                        onClick={() =>
+                          onCommitPageChange(page.id, (prev) => ({
+                            ...prev,
+                            stamps: (prev.stamps ?? []).map((item) =>
+                              item.id === stamp.id
+                                ? { ...item, color: c.value }
+                                : item,
+                            ),
+                          }))
+                        }
+                        style={{ backgroundColor: c.value }}
+                        className={`w-5 h-5 rounded-full border border-white/40 cursor-pointer ${
+                          stamp.color === c.value
+                            ? 'ring-2 ring-white scale-110'
+                            : ''
+                        }`}
+                      />
+                    ))}
+
+                    <span className="w-px h-4 bg-slate-700 mx-0.5" />
+
+                    <button
+                      type="button"
+                      title="スタンプを削除"
+                      aria-label="スタンプを削除"
+                      onClick={() => {
+                        setSelectedStampId(null);
+                        onCommitPageChange(page.id, (prev) => ({
+                          ...prev,
+                          stamps: (prev.stamps ?? []).filter(
+                            (item) => item.id !== stamp.id,
+                          ),
+                        }));
+                      }}
+                      className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/20 hover:text-rose-300 cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       )}
 
       {/* ④ マスキングテープ最前面レイヤー（黄・赤・青の3色） */}
