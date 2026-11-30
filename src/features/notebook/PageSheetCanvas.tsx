@@ -46,6 +46,18 @@ function safeReleasePointerCapture(el: Element | null, pointerId: number): void 
   }
 }
 
+type SafariTouch = Touch & { touchType?: string };
+
+function hasStylusTouch(e: TouchEvent): boolean {
+  for (let i = 0; i < e.touches.length; i++) {
+    if ((e.touches[i] as SafariTouch).touchType === 'stylus') return true;
+  }
+  for (let i = 0; i < e.changedTouches.length; i++) {
+    if ((e.changedTouches[i] as SafariTouch).touchType === 'stylus') return true;
+  }
+  return false;
+}
+
 export const TAPE_PALETTE: Record<
   TapeColor,
   {
@@ -758,6 +770,8 @@ export function PageSheetCanvas({
   // 描画中・消去中のローカル一時状態（高速60fps描画後、pointerupで履歴付きDBコミット）
   const activeStrokeRef = useRef<InkStroke | null>(null);
   const activePointerIdRef = useRef<number | null>(null);
+  const activePointerTypeRef = useRef<string | null>(null);
+  const activeSheetPointerTypeRef = useRef<string | null>(null);
   const erasingIdsRef = useRef<Set<string>>(new Set());
   const pendingPdfTapRef = useRef<{
     pointerId: number;
@@ -992,16 +1006,24 @@ export function PageSheetCanvas({
     renderCanvas();
   }, [renderCanvas, sheetWidth]);
 
-  // 2本指ピンチ／スクロール開始時に、直前の1本指ストローク・テープ作成・PDFタップ誤爆を自動キャンセル
+  // 2本指ピンチ／スクロール開始時に、直前の1本指ストローク・テープ作成・PDFタップ誤爆を自動キャンセル（Apple Pencil使用中・スタイラス接地時は除外）
   useEffect(() => {
     const el = sheetRef.current;
     if (!el) return;
     const onTouchStart = (e: TouchEvent) => {
       if (e.touches.length < 2) return;
+      if (
+        hasStylusTouch(e) ||
+        activePointerTypeRef.current === 'pen' ||
+        activeSheetPointerTypeRef.current === 'pen'
+      ) {
+        return;
+      }
       pendingPdfTapRef.current = null;
       if (activeStrokeRef.current && activeStrokeRef.current.points.length <= 8) {
         activeStrokeRef.current = null;
         activePointerIdRef.current = null;
+        activePointerTypeRef.current = null;
         setIsPointerCapturingInk(false);
         renderCanvas();
       }
@@ -1010,6 +1032,56 @@ export function PageSheetCanvas({
     el.addEventListener('touchstart', onTouchStart, { passive: true });
     return () => el.removeEventListener('touchstart', onTouchStart);
   }, [renderCanvas]);
+
+  // iPadOS Safariでtouch-action: pan-x pan-y時でもApple Pencil（スタイラス）描画中に画面スクロールしないよう抑止
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !isInkTool) return;
+
+    const handleTouchBlockScroll = (e: TouchEvent) => {
+      const isStylus =
+        hasStylusTouch(e) || activePointerTypeRef.current === 'pen';
+      if (isStylus || (!fingerScrollOnly && e.touches.length === 1)) {
+        if (e.cancelable) e.preventDefault();
+      }
+    };
+
+    canvas.addEventListener('touchstart', handleTouchBlockScroll, {
+      passive: false,
+    });
+    canvas.addEventListener('touchmove', handleTouchBlockScroll, {
+      passive: false,
+    });
+    return () => {
+      canvas.removeEventListener('touchstart', handleTouchBlockScroll);
+      canvas.removeEventListener('touchmove', handleTouchBlockScroll);
+    };
+  }, [isInkTool, fingerScrollOnly]);
+
+  // テープ編集モード時もApple Pencil操作中は画面スクロールを抑止
+  useEffect(() => {
+    const sheet = sheetRef.current;
+    if (!sheet || activeTool !== 'tape') return;
+
+    const handleTouchBlockScroll = (e: TouchEvent) => {
+      const isStylus =
+        hasStylusTouch(e) || activeSheetPointerTypeRef.current === 'pen';
+      if (isStylus || (!fingerScrollOnly && e.touches.length === 1)) {
+        if (e.cancelable) e.preventDefault();
+      }
+    };
+
+    sheet.addEventListener('touchstart', handleTouchBlockScroll, {
+      passive: false,
+    });
+    sheet.addEventListener('touchmove', handleTouchBlockScroll, {
+      passive: false,
+    });
+    return () => {
+      sheet.removeEventListener('touchstart', handleTouchBlockScroll);
+      sheet.removeEventListener('touchmove', handleTouchBlockScroll);
+    };
+  }, [activeTool, fingerScrollOnly]);
 
   // ズーム後の実描画サイズ(getBoundingClientRect)から正確な%座標を算出
   const clientToPct = (clientX: number, clientY: number) => {
@@ -1097,12 +1169,27 @@ export function PageSheetCanvas({
     e: ReactPointerEvent<HTMLCanvasElement>,
   ) => {
     if (!isInkTool) return;
-    if (!e.isPrimary) return;
+    if (e.pointerType !== 'pen' && !e.isPrimary) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     // 指タッチ時のパームリジェクション（Apple Pencil優先設定ON時のみ指をスクロールへ譲る）
     if (e.pointerType === 'touch' && fingerScrollOnly) {
       return;
+    }
+
+    // 手のひら等による直前の極小タッチストローク中にApple Pencilが接地したらペンを優先開始
+    if (
+      e.pointerType === 'pen' &&
+      activePointerTypeRef.current === 'touch' &&
+      activeStrokeRef.current &&
+      activeStrokeRef.current.points.length <= 8
+    ) {
+      if (activePointerIdRef.current !== null) {
+        safeReleasePointerCapture(e.currentTarget, activePointerIdRef.current);
+      }
+      activeStrokeRef.current = null;
+      activePointerIdRef.current = null;
+      activePointerTypeRef.current = null;
     }
 
     const pt = clientToBasePoint(e.clientX, e.clientY, e.pressure);
@@ -1112,6 +1199,7 @@ export function PageSheetCanvas({
     e.stopPropagation();
     safeSetPointerCapture(e.currentTarget, e.pointerId);
     activePointerIdRef.current = e.pointerId;
+    activePointerTypeRef.current = e.pointerType;
     setIsPointerCapturingInk(true);
     onFocusPage?.(page.id);
 
@@ -1182,6 +1270,7 @@ export function PageSheetCanvas({
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
 
     activePointerIdRef.current = null;
+    activePointerTypeRef.current = null;
     setIsPointerCapturingInk(false);
     setEraserCursor(null);
 
@@ -1216,11 +1305,28 @@ export function PageSheetCanvas({
   ) => {
     if (activePointerIdRef.current !== e.pointerId) return;
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
+    const canceledType = activePointerTypeRef.current;
+    const partialStroke = activeStrokeRef.current;
+
     activePointerIdRef.current = null;
+    activePointerTypeRef.current = null;
     activeStrokeRef.current = null;
     erasingIdsRef.current.clear();
     setIsPointerCapturingInk(false);
     setEraserCursor(null);
+
+    if (
+      canceledType === 'pen' &&
+      partialStroke &&
+      partialStroke.points.length >= 4
+    ) {
+      onCommitPageChange(page.id, (prev) => ({
+        ...prev,
+        strokes: [...prev.strokes, partialStroke],
+      }));
+      return;
+    }
+
     renderCanvas();
   };
 
@@ -1323,7 +1429,7 @@ export function PageSheetCanvas({
 
   // --- シート上のマスキングテープ ＆ 自由テキストボックス 作成・移動・リサイズ ---
   const handleSheetPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (!e.isPrimary) return;
+    if (e.pointerType !== 'pen' && !e.isPrimary) return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
 
     // 背景画像・PDFページ上でテキストツールを選んでいるときは、スクロール誤爆を防ぐためタップ完了時にボックス配置
@@ -1347,6 +1453,7 @@ export function PageSheetCanvas({
     if (!pos) return;
     e.preventDefault();
     safeSetPointerCapture(e.currentTarget, e.pointerId);
+    activeSheetPointerTypeRef.current = e.pointerType;
     onFocusPage?.(page.id);
     setSelectedTapeId(null);
     setTapeDrag({
@@ -1485,6 +1592,7 @@ export function PageSheetCanvas({
 
     if (tapeDrag && tapeDrag.pointerId === e.pointerId) {
       safeReleasePointerCapture(e.currentTarget, e.pointerId);
+      activeSheetPointerTypeRef.current = null;
 
       if (tapeDrag.kind === 'create') {
         const left = Math.min(tapeDrag.startX, tapeDrag.currX);
@@ -1546,6 +1654,7 @@ export function PageSheetCanvas({
     }
     safeReleasePointerCapture(e.currentTarget, e.pointerId);
     if (tapeDrag && tapeDrag.pointerId === e.pointerId) {
+      activeSheetPointerTypeRef.current = null;
       setLiveTapes(null);
       setTapeDrag(null);
     }
@@ -1727,7 +1836,7 @@ export function PageSheetCanvas({
               ? 'none'
               : 'pan-x pan-y',
         }}
-        className={`absolute inset-0 z-20 block w-full h-full mix-blend-multiply ${
+        className={`absolute inset-0 z-20 block w-full h-full mix-blend-multiply select-none ${
           isInkTool && !printMode
             ? activeTool === 'eraser'
               ? 'pointer-events-auto cursor-cell'
@@ -1853,12 +1962,13 @@ export function PageSheetCanvas({
                   'repeating-linear-gradient(-45deg, rgba(255,255,255,0.18) 0px, rgba(255,255,255,0.18) 7px, transparent 7px, transparent 14px)',
               }}
               onPointerDown={(e) => {
-                if (!e.isPrimary) return;
+                if (e.pointerType !== 'pen' && !e.isPrimary) return;
                 e.preventDefault();
                 e.stopPropagation();
                 const pos = clientToPct(e.clientX, e.clientY);
                 if (!pos) return;
                 safeSetPointerCapture(sheetRef.current, e.pointerId);
+                activeSheetPointerTypeRef.current = e.pointerType;
                 setSelectedTapeId(tape.id);
                 setTapeDrag({
                   kind: 'move',
@@ -1929,12 +2039,13 @@ export function PageSheetCanvas({
               <div
                 title="ドラッグしてサイズ変更"
                 onPointerDown={(e) => {
-                  if (!e.isPrimary) return;
+                  if (e.pointerType !== 'pen' && !e.isPrimary) return;
                   e.preventDefault();
                   e.stopPropagation();
                   const pos = clientToPct(e.clientX, e.clientY);
                   if (!pos) return;
                   safeSetPointerCapture(sheetRef.current, e.pointerId);
+                  activeSheetPointerTypeRef.current = e.pointerType;
                   setSelectedTapeId(tape.id);
                   setTapeDrag({
                     kind: 'resize',

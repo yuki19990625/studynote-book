@@ -1232,7 +1232,25 @@ export function NotebookScreen({
     const container = scrollContainerRef.current;
     if (!container) return;
 
+    type SafariTouch = Touch & { touchType?: string };
+    const hasStylusTouch = (e: TouchEvent): boolean => {
+      for (let i = 0; i < e.touches.length; i++) {
+        if ((e.touches[i] as SafariTouch).touchType === 'stylus') return true;
+      }
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if ((e.changedTouches[i] as SafariTouch).touchType === 'stylus') {
+          return true;
+        }
+      }
+      return false;
+    };
+
     const onTouchStart = (e: TouchEvent) => {
+      // Apple Pencil + 手のひらの同時接地では2本指ピンチ／パンを発動させない
+      if (hasStylusTouch(e)) {
+        pinchStartRef.current = null;
+        return;
+      }
       if (e.touches.length === 2) {
         const dx = e.touches[0].clientX - e.touches[1].clientX;
         const dy = e.touches[0].clientY - e.touches[1].clientY;
@@ -1250,6 +1268,10 @@ export function NotebookScreen({
     };
 
     const onTouchMove = (e: TouchEvent) => {
+      if (hasStylusTouch(e)) {
+        pinchStartRef.current = null;
+        return;
+      }
       if (e.touches.length === 2 && pinchStartRef.current) {
         e.preventDefault();
         const t0 = e.touches[0];
