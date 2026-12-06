@@ -55,10 +55,11 @@ import type {
 import { sanitizeDocHtml } from '../../utils/docHtmlHelper';
 import {
   convertPdfToPages,
-  loadImageFileToDataUrl,
+  loadImageFileWithAspect,
 } from '../../utils/mediaLoader';
 import {
   clampPct,
+  isLandscapeSheet,
   PageSheetCanvas,
   TAPE_PALETTE,
   TEXT_COLOR_PRESETS,
@@ -1179,7 +1180,11 @@ export function NotebookScreen({
       const items: BackgroundPageImportInput[] = [];
       for (const f of Array.from(files)) {
         if (f.type.startsWith('image/')) {
-          items.push({ dataUrl: await loadImageFileToDataUrl(f) });
+          const loaded = await loadImageFileWithAspect(f);
+          items.push({
+            dataUrl: loaded.dataUrl,
+            aspectRatio: loaded.aspectRatio,
+          });
         }
       }
       if (items.length > 0) {
@@ -1357,7 +1362,13 @@ export function NotebookScreen({
     }, 120);
   };
 
-  const sheetContainerWidthPx = Math.round(800 * (zoomPercent / 100));
+  const hasAnyLandscapePage = useMemo(
+    () => pages.some((p) => isLandscapeSheet(p)),
+    [pages],
+  );
+  const portraitWidthPx = Math.round(800 * (zoomPercent / 100));
+  const landscapeWidthPx = Math.round(1040 * (zoomPercent / 100));
+  const stackWidthPx = hasAnyLandscapePage ? landscapeWidthPx : portraitWidthPx;
 
   return (
     <div className="notebook-screen-root h-screen supports-[height:100dvh]:h-[100dvh] w-full flex flex-col bg-[#e9edf2] text-slate-800 overflow-hidden">
@@ -2308,48 +2319,56 @@ export function NotebookScreen({
       >
         <div
           style={{
-            width: zoomPercent > 100 ? `${sheetContainerWidthPx}px` : '100%',
-            maxWidth:
-              zoomPercent <= 100 ? `${sheetContainerWidthPx}px` : 'none',
+            width: zoomPercent > 100 ? `${stackWidthPx}px` : '100%',
+            maxWidth: zoomPercent <= 100 ? `${stackWidthPx}px` : 'none',
           }}
           className="notebook-pages-stack mx-auto flex flex-col gap-6 pb-16"
         >
-          {pages.map((page, idx) => (
-            <div
-              key={page.id}
-              data-page-index={idx}
-              ref={(el) => {
-                if (el) pageRefs.current.set(idx, el);
-                else pageRefs.current.delete(idx);
-              }}
-              className="notebook-page-print-item w-full"
-            >
-              <PageSheetCanvas
-                page={page}
-                pageNumber={idx + 1}
-                activeTool={activeTool}
-                penColor={penColor}
-                penWidth={penWidth}
-                highlighterColor={highlighterColor}
-                highlighterWidth={highlighterWidth}
-                tapeColor={tapeColor}
-                stampKind={stampKind}
-                stampColor={stampColor}
-                stampSize={stampSize}
-                textBoxDefaultColor={textBoxDefaultColor}
-                textBoxDefaultSize={textBoxDefaultSize}
-                requestedFocusTextBoxId={requestedFocusTextBoxId}
-                onClearRequestedFocusTextBox={() =>
-                  setRequestedFocusTextBoxId(null)
+          {pages.map((page, idx) => {
+            const isLandscape = isLandscapeSheet(page);
+            return (
+              <div
+                key={page.id}
+                data-page-index={idx}
+                data-orientation={isLandscape ? 'landscape' : 'portrait'}
+                ref={(el) => {
+                  if (el) pageRefs.current.set(idx, el);
+                  else pageRefs.current.delete(idx);
+                }}
+                style={
+                  !isLandscape && hasAnyLandscapePage
+                    ? { width: '100%', maxWidth: `${portraitWidthPx}px` }
+                    : undefined
                 }
-                fingerScrollOnly={fingerScrollOnly}
-                printMode={activePrintMode}
-                onFocusPage={setFocusedPageId}
-                onSelectionChangeInEditor={refreshTextFormatState}
-                onCommitPageChange={handleCommitPageChange}
-              />
-            </div>
-          ))}
+                className="notebook-page-print-item w-full mx-auto"
+              >
+                <PageSheetCanvas
+                  page={page}
+                  pageNumber={idx + 1}
+                  activeTool={activeTool}
+                  penColor={penColor}
+                  penWidth={penWidth}
+                  highlighterColor={highlighterColor}
+                  highlighterWidth={highlighterWidth}
+                  tapeColor={tapeColor}
+                  stampKind={stampKind}
+                  stampColor={stampColor}
+                  stampSize={stampSize}
+                  textBoxDefaultColor={textBoxDefaultColor}
+                  textBoxDefaultSize={textBoxDefaultSize}
+                  requestedFocusTextBoxId={requestedFocusTextBoxId}
+                  onClearRequestedFocusTextBox={() =>
+                    setRequestedFocusTextBoxId(null)
+                  }
+                  fingerScrollOnly={fingerScrollOnly}
+                  printMode={activePrintMode}
+                  onFocusPage={setFocusedPageId}
+                  onSelectionChangeInEditor={refreshTextFormatState}
+                  onCommitPageChange={handleCommitPageChange}
+                />
+              </div>
+            );
+          })}
 
           {/* 最下部の直感的なページ追加ボタン */}
           <div className="flex justify-center pt-1 no-print">

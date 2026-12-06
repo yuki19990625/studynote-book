@@ -41,9 +41,12 @@ import type {
 import { htmlToPlainText } from '../../utils/docHtmlHelper';
 import {
   convertPdfToPages,
-  loadImageFileToDataUrl,
+  loadImageFileWithAspect,
 } from '../../utils/mediaLoader';
-import { getPaperBackgroundStyle } from '../notebook/PageSheetCanvas';
+import {
+  getPaperBackgroundStyle,
+  isLandscapeSheet,
+} from '../notebook/PageSheetCanvas';
 
 export const COVER_COLORS = [
   '#3b82f6', // ブルー
@@ -287,9 +290,9 @@ export function BookshelfScreen({
 
     setBusyMessage('画像を読み込んでノートを作成しています…');
     try {
-      const urls: string[] = [];
+      const loadedImages: Array<{ dataUrl: string; aspectRatio: number }> = [];
       for (const f of files) {
-        urls.push(await loadImageFileToDataUrl(f));
+        loadedImages.push(await loadImageFileWithAspect(f));
       }
       const firstTitle =
         files[0].name.replace(/\.[^.]+$/, '') || '画像ノート';
@@ -298,9 +301,10 @@ export function BookshelfScreen({
         folderId: currentFolderId,
         coverColor: '#10b981',
         defaultTemplate: 'blank',
-        initialPages: urls.map((url) => ({
+        initialPages: loadedImages.map((img) => ({
           template: 'blank',
-          backgroundDataUrl: url,
+          backgroundDataUrl: img.dataUrl,
+          backgroundAspectRatio: img.aspectRatio,
         })),
       });
       onOpenNotebook(nb.id);
@@ -786,13 +790,26 @@ export function BookshelfScreen({
 
                   {/* 1ページ目プレビュー または 表紙デザイン */}
                   {firstPage?.backgroundDataUrl ? (
-                    <div className="flex-1 bg-white relative overflow-hidden">
-                      <img
-                        src={firstPage.backgroundDataUrl}
-                        alt={nb.title}
-                        className="w-full h-full object-cover"
-                      />
-                    </div>
+                    isLandscapeSheet(firstPage) ? (
+                      <div className="flex-1 bg-slate-100/90 p-2 relative overflow-hidden flex items-center justify-center">
+                        <img
+                          src={firstPage.backgroundDataUrl}
+                          alt={nb.title}
+                          className="max-w-full max-h-full object-contain bg-white rounded-sm shadow-2xs border border-slate-200/80"
+                        />
+                        <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-slate-900/70 text-white text-[9px] font-bold">
+                          横
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex-1 bg-white relative overflow-hidden">
+                        <img
+                          src={firstPage.backgroundDataUrl}
+                          alt={nb.title}
+                          className="w-full h-full object-cover"
+                        />
+                      </div>
+                    )
                   ) : (
                     <div
                       style={

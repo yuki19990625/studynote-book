@@ -11,6 +11,11 @@ export interface ExtractedPdfPage {
   textItems: PdfTextItem[];
 }
 
+export interface ExtractedImagePage {
+  dataUrl: string;
+  aspectRatio: number;
+}
+
 const PDF_TEXT_LAYER_FONT_FAMILY =
   '"Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, -apple-system, sans-serif';
 
@@ -30,12 +35,12 @@ function canvasToOptimizedDataUrl(
 }
 
 /**
- * 画像ファイル（PNG/JPG/WebP）を最適化された DataURL に変換する
+ * 画像ファイル（PNG/JPG/WebP）を最適化された DataURL とアスペクト比に変換する
  */
-export async function loadImageFileToDataUrl(
+export async function loadImageFileWithAspect(
   file: File,
   maxDimension = 1800,
-): Promise<string> {
+): Promise<ExtractedImagePage> {
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result));
@@ -53,9 +58,10 @@ export async function loadImageFileToDataUrl(
 
   const w = img.naturalWidth || img.width;
   const h = img.naturalHeight || img.height;
+  const aspectRatio = round3(Math.max(1, w) / Math.max(1, h));
 
   if (w <= maxDimension && h <= maxDimension && file.size <= 1_200_000) {
-    return rawDataUrl;
+    return { dataUrl: rawDataUrl, aspectRatio };
   }
 
   const ratio = Math.min(1, maxDimension / Math.max(w, h));
@@ -66,13 +72,26 @@ export async function loadImageFileToDataUrl(
   canvas.width = targetW;
   canvas.height = targetH;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return rawDataUrl;
+  if (!ctx) return { dataUrl: rawDataUrl, aspectRatio };
 
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, targetW, targetH);
   ctx.drawImage(img, 0, 0, targetW, targetH);
 
-  return canvasToOptimizedDataUrl(canvas, 0.88);
+  return {
+    dataUrl: canvasToOptimizedDataUrl(canvas, 0.88),
+    aspectRatio,
+  };
+}
+
+/**
+ * 画像ファイル（PNG/JPG/WebP）を最適化された DataURL に変換する
+ */
+export async function loadImageFileToDataUrl(
+  file: File,
+  maxDimension = 1800,
+): Promise<string> {
+  return (await loadImageFileWithAspect(file, maxDimension)).dataUrl;
 }
 
 /**
@@ -206,7 +225,7 @@ export async function convertPdfToPages(
       const baseVp = page.getViewport({ scale: 1 });
       const scale = Math.min(
         2.3,
-        Math.max(1.4, 1650 / Math.max(baseVp.width, baseVp.height, 1)),
+        Math.max(1.4, 1920 / Math.max(baseVp.width, baseVp.height, 1)),
       );
       const viewport = page.getViewport({ scale });
 

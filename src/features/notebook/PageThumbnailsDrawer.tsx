@@ -16,9 +16,13 @@ import type { NotebookPage, PaperTemplate, PdfTextItem } from '../../types';
 import { htmlToPlainText } from '../../utils/docHtmlHelper';
 import {
   convertPdfToPages,
-  loadImageFileToDataUrl,
+  loadImageFileWithAspect,
 } from '../../utils/mediaLoader';
-import { getPaperBackgroundStyle } from './PageSheetCanvas';
+import {
+  getPaperBackgroundStyle,
+  isLandscapeSheet,
+  resolveSheetAspectRatio,
+} from './PageSheetCanvas';
 
 export interface BackgroundPageImportInput {
   dataUrl: string;
@@ -62,7 +66,11 @@ export function PageThumbnailsDrawer({
       const items: BackgroundPageImportInput[] = [];
       for (const f of Array.from(files)) {
         if (f.type.startsWith('image/')) {
-          items.push({ dataUrl: await loadImageFileToDataUrl(f) });
+          const loaded = await loadImageFileWithAspect(f);
+          items.push({
+            dataUrl: loaded.dataUrl,
+            aspectRatio: loaded.aspectRatio,
+          });
         }
       }
       if (items.length > 0) {
@@ -203,6 +211,8 @@ export function PageThumbnailsDrawer({
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-5">
             {pages.map((p, idx) => {
               const isCurrent = idx === currentPageIndex;
+              const isLandscape = isLandscapeSheet(p);
+              const thumbAspect = resolveSheetAspectRatio(p);
               return (
                 <div key={p.id} className="space-y-2">
                   <div
@@ -210,32 +220,41 @@ export function PageThumbnailsDrawer({
                       onSelectPage(idx);
                       onClose();
                     }}
-                    style={getPaperBackgroundStyle(p.template)}
-                    className={`relative aspect-[210/297] rounded-lg overflow-hidden border-2 transition-all cursor-pointer shadow-xs ${
-                      isCurrent
-                        ? 'border-sky-500 ring-2 ring-sky-500/25'
-                        : 'border-slate-200 hover:border-slate-300'
-                    }`}
+                    className="relative aspect-[210/250] rounded-xl bg-slate-200/45 p-1.5 flex items-center justify-center cursor-pointer"
                   >
-                    {p.backgroundDataUrl && (
-                      <img
-                        src={p.backgroundDataUrl}
-                        alt={`ページ ${idx + 1}`}
-                        className="w-full h-full object-contain bg-white"
-                      />
-                    )}
-                    {!p.backgroundDataUrl &&
-                      (p.docHtml || p.textBoxes.length > 0) && (
-                        <div className="p-2.5 text-[8px] text-slate-500 line-clamp-6 leading-tight whitespace-pre-line pointer-events-none">
-                          {htmlToPlainText(p.docHtml) ||
-                            p.textBoxes.map((t) => t.text).join('\n')}
-                        </div>
+                    <div
+                      style={{
+                        ...getPaperBackgroundStyle(p.template),
+                        aspectRatio: String(thumbAspect),
+                      }}
+                      className={`relative rounded-lg overflow-hidden border-2 transition-all shadow-xs ${
+                        isLandscape ? 'w-full max-h-full' : 'h-full max-w-full'
+                      } ${
+                        isCurrent
+                          ? 'border-sky-500 ring-2 ring-sky-500/25'
+                          : 'border-slate-200 hover:border-slate-300'
+                      }`}
+                    >
+                      {p.backgroundDataUrl && (
+                        <img
+                          src={p.backgroundDataUrl}
+                          alt={`ページ ${idx + 1}`}
+                          className="w-full h-full object-contain bg-white"
+                        />
                       )}
-                    {p.tapes.length > 0 && (
-                      <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-rose-500 text-white text-[9px] font-bold">
-                        テープ {p.tapes.length}
-                      </span>
-                    )}
+                      {!p.backgroundDataUrl &&
+                        (p.docHtml || p.textBoxes.length > 0) && (
+                          <div className="p-2.5 text-[8px] text-slate-500 line-clamp-6 leading-tight whitespace-pre-line pointer-events-none">
+                            {htmlToPlainText(p.docHtml) ||
+                              p.textBoxes.map((t) => t.text).join('\n')}
+                          </div>
+                        )}
+                      {p.tapes.length > 0 && (
+                        <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded bg-rose-500 text-white text-[9px] font-bold">
+                          テープ {p.tapes.length}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="flex items-center justify-between px-1 text-xs text-slate-600">

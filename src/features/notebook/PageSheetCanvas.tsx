@@ -214,26 +214,37 @@ function distToSegmentSq(
   return (px - projX) ** 2 + (py - projY) ** 2;
 }
 
-/** 消しゴム点(ex, ey, radius) がストロークに接触しているか判定 */
+/** 消しゴム点(ex, ey, radius) がストロークに接触しているか判定（ページ縦横比を補正して見た目の真円一致） */
 function doesEraserHitStroke(
   stroke: InkStroke,
   ex: number,
   ey: number,
   radiusBase: number,
+  yScaleRatio = 1,
 ): boolean {
   if (stroke.points.length === 0) return false;
   const hitR = radiusBase + stroke.width * 0.6;
   const hitRSq = hitR * hitR;
+  const eyScaled = ey * yScaleRatio;
 
   if (stroke.points.length === 1) {
     const p0 = toBaseCoords(stroke.points[0]);
-    return (ex - p0.bx) ** 2 + (ey - p0.by) ** 2 <= hitRSq;
+    return (ex - p0.bx) ** 2 + (eyScaled - p0.by * yScaleRatio) ** 2 <= hitRSq;
   }
 
   for (let i = 0; i < stroke.points.length - 1; i++) {
     const a = toBaseCoords(stroke.points[i]);
     const b = toBaseCoords(stroke.points[i + 1]);
-    if (distToSegmentSq(ex, ey, a.bx, a.by, b.bx, b.by) <= hitRSq) {
+    if (
+      distToSegmentSq(
+        ex,
+        eyScaled,
+        a.bx,
+        a.by * yScaleRatio,
+        b.bx,
+        b.by * yScaleRatio,
+      ) <= hitRSq
+    ) {
       return true;
     }
   }
@@ -388,11 +399,39 @@ function syncEditorEmptyFlag(el: HTMLDivElement) {
   el.setAttribute('data-empty', plain.length === 0 ? 'true' : 'false');
 }
 
-function calcContainBoxStyle(aspectRatio?: number): React.CSSProperties | null {
+export const DEFAULT_SHEET_ASPECT = PAGE_BASE_WIDTH / PAGE_BASE_HEIGHT;
+
+export function resolveSheetAspectRatio(
+  page?: Pick<NotebookPage, 'backgroundDataUrl' | 'backgroundAspectRatio'>,
+): number {
+  const ar = page?.backgroundAspectRatio;
+  if (page?.backgroundDataUrl && ar && Number.isFinite(ar) && ar > 0) {
+    return Math.max(0.4, Math.min(2.6, ar));
+  }
+  return DEFAULT_SHEET_ASPECT;
+}
+
+export function isLandscapeSheet(
+  page?: Pick<NotebookPage, 'backgroundDataUrl' | 'backgroundAspectRatio'>,
+): boolean {
+  return resolveSheetAspectRatio(page) > 1.05;
+}
+
+function calcContainBoxStyle(
+  aspectRatio?: number,
+  sheetAspect: number = DEFAULT_SHEET_ASPECT,
+): React.CSSProperties | null {
   if (!aspectRatio || !Number.isFinite(aspectRatio) || aspectRatio <= 0) {
     return null;
   }
-  const sheetAspect = PAGE_BASE_WIDTH / PAGE_BASE_HEIGHT;
+  if (Math.abs(aspectRatio - sheetAspect) < 0.002) {
+    return {
+      left: '0%',
+      top: '0%',
+      width: '100%',
+      height: '100%',
+    };
+  }
   if (aspectRatio >= sheetAspect) {
     const heightPct = (sheetAspect / aspectRatio) * 100;
     const topPct = (100 - heightPct) / 2;
@@ -839,6 +878,9 @@ export function PageSheetCanvas({
   const effectiveTextBoxes = liveTextBoxes ?? page.textBoxes;
   const effectiveStamps = liveStamps ?? page.stamps ?? [];
 
+  const sheetAspect = resolveSheetAspectRatio(page);
+  const yScaleRatio = PAGE_BASE_WIDTH / sheetAspect / PAGE_BASE_HEIGHT;
+
   const isTextTool = activeTool === 'text' && !printMode;
   const hasBackgroundMedia = Boolean(page.backgroundDataUrl);
   const isDocTextEditable = isTextTool && !hasBackgroundMedia;
@@ -848,8 +890,8 @@ export function PageSheetCanvas({
     !printMode &&
     (page.pdfTextItems?.length ?? 0) > 0;
   const pdfBoxStyle = useMemo(
-    () => calcContainBoxStyle(page.backgroundAspectRatio),
-    [page.backgroundAspectRatio],
+    () => calcContainBoxStyle(page.backgroundAspectRatio, sheetAspect),
+    [page.backgroundAspectRatio, sheetAspect],
   );
   const isInkTool =
     activeTool === 'pen' ||
@@ -1271,7 +1313,7 @@ export function PageSheetCanvas({
         yPct: (pt.y / PAGE_BASE_HEIGHT) * 100,
       });
       for (const st of page.strokes) {
-        if (doesEraserHitStroke(st, pt.x, pt.y, 20)) {
+        if (doesEraserHitStroke(st, pt.x, pt.y, 20, yScaleRatio)) {
           erasingIdsRef.current.add(st.id);
         }
       }
@@ -1307,7 +1349,7 @@ export function PageSheetCanvas({
       for (const st of page.strokes) {
         if (
           !erasingIdsRef.current.has(st.id) &&
-          doesEraserHitStroke(st, pt.x, pt.y, 20)
+          doesEraserHitStroke(st, pt.x, pt.y, 20, yScaleRatio)
         ) {
           erasingIdsRef.current.add(st.id);
           added = true;
@@ -1320,7 +1362,7 @@ export function PageSheetCanvas({
     if (!activeStrokeRef.current) return;
     const pts = activeStrokeRef.current.points;
     const prev = pts[pts.length - 1];
-    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 1.5) {
+    if (!prev || Math.hypot(pt.x - prev.x, (pt.y - prev.y) * yScaleRatio) >= 1.5) {
       pts.push(pt);
       renderCanvas();
     }
@@ -1822,11 +1864,15 @@ export function PageSheetCanvas({
       onPointerMove={handleSheetPointerMove}
       onPointerUp={handleSheetPointerUp}
       onPointerCancel={handleSheetPointerCancel}
-      style={{
-        touchAction:
-          activeTool === 'tape' && !fingerScrollOnly ? 'none' : 'pan-x pan-y',
-      }}
-      className={`a4-sheet-container relative w-full aspect-[210/297] bg-white rounded-[3px] shadow-[0_2px_20px_rgba(15,23,42,0.10)] border border-slate-200/90 overflow-hidden print:shadow-none print:border-none print:rounded-none ${
+      style={
+        {
+          aspectRatio: String(sheetAspect),
+          '--sheet-aspect': String(sheetAspect),
+          touchAction:
+            activeTool === 'tape' && !fingerScrollOnly ? 'none' : 'pan-x pan-y',
+        } as React.CSSProperties
+      }
+      className={`a4-sheet-container relative w-full bg-white rounded-[3px] shadow-[0_2px_20px_rgba(15,23,42,0.10)] border border-slate-200/90 overflow-hidden print:shadow-none print:border-none print:rounded-none ${
         isTextTool
           ? 'select-text cursor-text'
           : isPdfTextSelectable
