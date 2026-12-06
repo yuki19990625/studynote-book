@@ -17,6 +17,56 @@ export default function App() {
       .finally(() => setIsReady(true));
   }, []);
 
+  // 指でのピンチイン・ピンチアウト（Safariのgestureおよびマルチタッチ拡大縮小）をアプリ全体で無効化
+  useEffect(() => {
+    type SafariTouch = Touch & { touchType?: string };
+    const hasStylusTouch = (e: TouchEvent): boolean => {
+      const touches = e.touches;
+      if (touches) {
+        for (let i = 0; i < touches.length; i++) {
+          if ((touches[i] as SafariTouch).touchType === 'stylus') return true;
+        }
+      }
+      const changedTouches = e.changedTouches;
+      if (changedTouches) {
+        for (let i = 0; i < changedTouches.length; i++) {
+          if ((changedTouches[i] as SafariTouch).touchType === 'stylus') {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const preventGesture = (e: Event) => {
+      if (e.cancelable) e.preventDefault();
+    };
+
+    const preventPinchTouchMove = (e: TouchEvent) => {
+      if (
+        !hasStylusTouch(e) &&
+        (e.touches?.length ?? 0) >= 2 &&
+        e.cancelable
+      ) {
+        e.preventDefault();
+      }
+    };
+
+    document.addEventListener('gesturestart', preventGesture, { passive: false });
+    document.addEventListener('gesturechange', preventGesture, { passive: false });
+    document.addEventListener('gestureend', preventGesture, { passive: false });
+    document.addEventListener('touchmove', preventPinchTouchMove, {
+      passive: false,
+    });
+
+    return () => {
+      document.removeEventListener('gesturestart', preventGesture);
+      document.removeEventListener('gesturechange', preventGesture);
+      document.removeEventListener('gestureend', preventGesture);
+      document.removeEventListener('touchmove', preventPinchTouchMove);
+    };
+  }, []);
+
   const folders = useDexieLiveQuery<Folder[]>(
     () => db.folders.toArray(),
     [isReady],

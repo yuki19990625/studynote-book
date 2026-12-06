@@ -10,6 +10,7 @@
   html,
   body {
     overscroll-behavior: none;
+    touch-action: pan-x pan-y;
   }
 
   body {
@@ -38,6 +39,7 @@
 .notebook-scroll-area {
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
+  touch-action: pan-x pan-y;
 }
 
 .no-scrollbar {

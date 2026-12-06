@@ -230,14 +230,6 @@ export function NotebookScreen({
 
   // ズーム倍率（50% 〜 200%）
   const [zoomPercent, setZoomPercent] = useState<number>(100);
-  const zoomPercentRef = useRef<number>(100);
-  zoomPercentRef.current = zoomPercent;
-  const pinchStartRef = useRef<{
-    dist: number;
-    startZoom: number;
-    midX: number;
-    midY: number;
-  } | null>(null);
 
   // UIドロワー・メニュー・印刷モーダル・通知状態
   const [thumbnailsOpen, setThumbnailsOpen] = useState(false);
@@ -1251,7 +1243,7 @@ export function NotebookScreen({
     }
   };
 
-  // ズーム操作（ボタン・Ctrl+ホイール・iPadピンチズーム）
+  // ズーム操作（ボタン・Ctrl+ホイール）
   const stepZoom = (delta: number) => {
     setZoomPercent((prev) => Math.max(50, Math.min(200, prev + delta)));
   };
@@ -1262,96 +1254,6 @@ export function NotebookScreen({
       stepZoom(e.deltaY < 0 ? 10 : -10);
     }
   };
-
-  // iPad 2本指ピンチズーム ＆ 2本指パンスクロール（non-passive touchmove でSafariのぼやけたネイティブズームを抑制）
-  useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (!container) return;
-
-    type SafariTouch = Touch & { touchType?: string };
-    const hasStylusTouch = (e: TouchEvent): boolean => {
-      for (let i = 0; i < e.touches.length; i++) {
-        if ((e.touches[i] as SafariTouch).touchType === 'stylus') return true;
-      }
-      for (let i = 0; i < e.changedTouches.length; i++) {
-        if ((e.changedTouches[i] as SafariTouch).touchType === 'stylus') {
-          return true;
-        }
-      }
-      return false;
-    };
-
-    const onTouchStart = (e: TouchEvent) => {
-      // Apple Pencil + 手のひらの同時接地では2本指ピンチ／パンを発動させない
-      if (hasStylusTouch(e)) {
-        pinchStartRef.current = null;
-        return;
-      }
-      if (e.touches.length === 2) {
-        const dx = e.touches[0].clientX - e.touches[1].clientX;
-        const dy = e.touches[0].clientY - e.touches[1].clientY;
-        const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-        const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-        pinchStartRef.current = {
-          dist: Math.hypot(dx, dy),
-          startZoom: zoomPercentRef.current,
-          midX,
-          midY,
-        };
-      } else {
-        pinchStartRef.current = null;
-      }
-    };
-
-    const onTouchMove = (e: TouchEvent) => {
-      if (hasStylusTouch(e)) {
-        pinchStartRef.current = null;
-        return;
-      }
-      if (e.touches.length === 2 && pinchStartRef.current) {
-        e.preventDefault();
-        const t0 = e.touches[0];
-        const t1 = e.touches[1];
-        const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
-        const midX = (t0.clientX + t1.clientX) / 2;
-        const midY = (t0.clientY + t1.clientY) / 2;
-
-        // 2本指パン（指描画モード中でも2本指で快適スクロール）
-        container.scrollLeft -= midX - pinchStartRef.current.midX;
-        container.scrollTop -= midY - pinchStartRef.current.midY;
-        pinchStartRef.current.midX = midX;
-        pinchStartRef.current.midY = midY;
-
-        if (
-          pinchStartRef.current.dist > 10 &&
-          Math.abs(dist - pinchStartRef.current.dist) > 12
-        ) {
-          const ratio = dist / pinchStartRef.current.dist;
-          const nextZoom =
-            Math.round((pinchStartRef.current.startZoom * ratio) / 5) * 5;
-          setZoomPercent(Math.max(50, Math.min(200, nextZoom)));
-        }
-      }
-    };
-
-    const onTouchEnd = (e: TouchEvent) => {
-      if (e.touches.length < 2) {
-        pinchStartRef.current = null;
-      }
-    };
-
-    container.addEventListener('touchstart', onTouchStart, { passive: true });
-    container.addEventListener('touchmove', onTouchMove, { passive: false });
-    container.addEventListener('touchend', onTouchEnd, { passive: true });
-    container.addEventListener('touchcancel', onTouchEnd, { passive: true });
-
-    return () => {
-      container.removeEventListener('touchstart', onTouchStart);
-      container.removeEventListener('touchmove', onTouchMove);
-      container.removeEventListener('touchend', onTouchEnd);
-      container.removeEventListener('touchcancel', onTouchEnd);
-    };
-  }, []);
 
   // 印刷／PDF保存の実行
   const handleExecutePrint = () => {
