@@ -2,8 +2,11 @@ import {
   ArrowLeft,
   Bold,
   Check,
+  CheckCircle2,
   Copy,
+  Download,
   Eraser,
+  ExternalLink,
   Eye,
   EyeOff,
   FileImage,
@@ -21,6 +24,7 @@ import {
   Printer,
   Redo2,
   Rows3,
+  Share2,
   Square,
   Stamp,
   Sticker,
@@ -40,6 +44,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react';
+import { flushSync } from 'react-dom';
 import { db, makeId, useDexieLiveQuery } from '../../db/database';
 import type {
   ActiveTool,
@@ -57,6 +62,7 @@ import {
   convertPdfToPages,
   loadImageFileWithAspect,
 } from '../../utils/mediaLoader';
+import { exportNotebookToPdf } from '../../utils/pdfExport';
 import {
   clampPct,
   isLandscapeSheet,
@@ -241,8 +247,58 @@ export function NotebookScreen({
   );
   const [selectedPrintOption, setSelectedPrintOption] =
     useState<TapePrintMode>('blank_box');
+  const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [exportedPdf, setExportedPdf] = useState<{
+    blobUrl: string;
+    file: File;
+    fileName: string;
+    pageCount: number;
+  } | null>(null);
+  const [printError, setPrintError] = useState<string | null>(null);
+  const exportedPdfUrlRef = useRef<string | null>(null);
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
+
+  const isIosDevice = useMemo(() => {
+    if (typeof navigator === 'undefined') return false;
+    return (
+      /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+    );
+  }, []);
+
+  const isIosStandalonePwa = useMemo(() => {
+    if (!isIosDevice || typeof window === 'undefined') return false;
+    const navStandalone = Boolean(
+      (window.navigator as Navigator & { standalone?: boolean }).standalone,
+    );
+    const displayStandalone =
+      window.matchMedia?.('(display-mode: standalone)').matches ?? false;
+    return navStandalone || displayStandalone;
+  }, [isIosDevice]);
+
+  const clearExportedPdf = useCallback(() => {
+    if (exportedPdfUrlRef.current) {
+      URL.revokeObjectURL(exportedPdfUrlRef.current);
+      exportedPdfUrlRef.current = null;
+    }
+    setExportedPdf(null);
+    setPrintError(null);
+  }, []);
+
+  const closePrintDialog = useCallback(() => {
+    setPrintDialogOpen(false);
+    clearExportedPdf();
+  }, [clearExportedPdf]);
+
+  useEffect(() => {
+    return () => {
+      if (exportedPdfUrlRef.current) {
+        URL.revokeObjectURL(exportedPdfUrlRef.current);
+        exportedPdfUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // 選択中テキストに対するフローティングポップアップ（「コピー」／「テープで隠す」）
   const [selectionPopup, setSelectionPopup] =
@@ -1039,7 +1095,7 @@ export function NotebookScreen({
       if (e.key === 'Escape') {
         setAddPageMenuOpen(false);
         setMoreMenuOpen(false);
-        setPrintDialogOpen(false);
+        closePrintDialog();
         setSelectionPopup(null);
         return;
       }
@@ -1255,14 +1311,108 @@ export function NotebookScreen({
     }
   };
 
-  // 印刷／PDF保存の実行
+  const canSharePdfFile = (file: File): boolean => {
+    if (
+      typeof navigator === 'undefined' ||
+      typeof navigator.share !== 'function' ||
+      typeof navigator.canShare !== 'function'
+    ) {
+      return false;
+    }
+    try {
+      return navigator.canShare({ files: [file] });
+    } catch {
+      return false;
+    }
+  };
+
+  const triggerPdfDownload = (blobUrl: string, fileName: string) => {
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    a.download = fileName;
+    a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  const handleShareReadyPdf = async (file: File, fileName: string) => {
+    try {
+      await navigator.share({
+        files: [file],
+        title: fileName,
+      });
+      showNotice('PDFを共有しました');
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : '';
+      if (errName === 'AbortError') return;
+      if (errName === 'NotAllowedError') {
+        setPrintError(
+          '自動共有が制限されました。下の「共有 ／ プリント」ボタンをもう一度タップしてください。',
+        );
+        return;
+      }
+      setPrintError(
+        '共有シートを開けませんでした。「PDFをダウンロード」または「別タブで開く」をご利用ください。',
+      );
+    }
+  };
+
+  // オフライン完結・マルチページPDFの生成と保存／共有
+  const handleExportPdf = async () => {
+    if (isExportingPdf || pages.length === 0) return;
+    setIsExportingPdf(true);
+    clearExportedPdf();
+    try {
+      const result = await exportNotebookToPdf({
+        notebookTitle: notebook.title,
+        pages,
+        printMode: selectedPrintOption,
+      });
+      const blobUrl = URL.createObjectURL(result.blob);
+      exportedPdfUrlRef.current = blobUrl;
+      const ready = {
+        blobUrl,
+        file: result.file,
+        fileName: result.fileName,
+        pageCount: result.pageCount,
+      };
+      setExportedPdf(ready);
+
+      if (canSharePdfFile(result.file)) {
+        await handleShareReadyPdf(result.file, result.fileName);
+      } else {
+        triggerPdfDownload(blobUrl, result.fileName);
+        showNotice(`${result.pageCount}ページのPDFを保存しました`);
+      }
+    } catch (err) {
+      console.error('[PDF Export Error]', err);
+      setPrintError(
+        err instanceof Error ? err.message : 'PDFの作成に失敗しました',
+      );
+    } finally {
+      setIsExportingPdf(false);
+    }
+  };
+
+  // ブラウザ直接印刷の実行（クリックイベント内で同期的に window.print() を呼び出し、afterprint で元に戻す）
   const handleExecutePrint = () => {
-    setPrintDialogOpen(false);
-    setActivePrintMode(selectedPrintOption);
-    window.setTimeout(() => {
-      window.print();
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      window.removeEventListener('afterprint', cleanup);
       setActivePrintMode(null);
-    }, 120);
+    };
+
+    flushSync(() => {
+      closePrintDialog();
+      setActivePrintMode(selectedPrintOption);
+    });
+
+    window.addEventListener('afterprint', cleanup);
+    window.print();
+    window.setTimeout(cleanup, 1500);
   };
 
   const hasAnyLandscapePage = useMemo(
@@ -2291,12 +2441,19 @@ export function NotebookScreen({
               </h2>
               <button
                 type="button"
-                onClick={() => setPrintDialogOpen(false)}
+                onClick={closePrintDialog}
+                aria-label="閉じる"
                 className="p-1 rounded-full text-slate-400 hover:bg-slate-100 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
+
+            {isIosStandalonePwa && (
+              <div className="rounded-2xl bg-sky-50 border border-sky-200 px-3.5 py-2.5 text-[11px] leading-relaxed text-sky-900">
+                ホーム画面アプリではSafari標準の直接印刷が制限されるため、PDFを作成して共有メニューから「プリント」または「“ファイル”に保存」を行ってください。
+              </div>
+            )}
 
             <div className="space-y-2.5 text-xs">
               {(
@@ -2323,7 +2480,10 @@ export function NotebookScreen({
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setSelectedPrintOption(opt.id)}
+                    onClick={() => {
+                      setSelectedPrintOption(opt.id);
+                      clearExportedPdf();
+                    }}
                     className={`w-full text-left rounded-2xl border-2 p-3.5 space-y-1 cursor-pointer transition-all ${
                       selected
                         ? 'border-sky-500 bg-sky-50/50'
@@ -2337,21 +2497,102 @@ export function NotebookScreen({
               })}
             </div>
 
-            <div className="flex justify-end gap-2 pt-1">
+            {printError && (
+              <div className="rounded-2xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-700 font-medium">
+                {printError}
+              </div>
+            )}
+
+            {exportedPdf && (
+              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5 space-y-2.5">
+                <div className="flex items-start gap-2 text-emerald-900">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold">
+                      PDFが完成しました（{exportedPdf.pageCount}ページ）
+                    </div>
+                    <div className="text-[11px] text-emerald-700 truncate">
+                      {exportedPdf.fileName}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {canSharePdfFile(exportedPdf.file) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleShareReadyPdf(
+                          exportedPdf.file,
+                          exportedPdf.fileName,
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      共有 ／ プリント
+                    </button>
+                  )}
+                  <a
+                    href={exportedPdf.blobUrl}
+                    download={exportedPdf.fileName}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-100/70 text-emerald-800 border border-emerald-300 text-xs font-bold"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    PDFをダウンロード
+                  </a>
+                  <a
+                    href={exportedPdf.blobUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-100/70 text-emerald-800 border border-emerald-300 text-xs font-bold"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    別タブで開く
+                  </a>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setPrintDialogOpen(false)}
-                className="px-4 py-2 rounded-xl text-sm text-slate-600 hover:bg-slate-100 cursor-pointer"
+                onClick={closePrintDialog}
+                className="px-3.5 py-2 rounded-xl text-sm text-slate-600 hover:bg-slate-100 cursor-pointer"
               >
-                キャンセル
+                閉じる
               </button>
+              {!isIosStandalonePwa && (
+                <button
+                  type="button"
+                  onClick={handleExecutePrint}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  ブラウザで印刷
+                </button>
+              )}
               <button
                 type="button"
-                onClick={handleExecutePrint}
-                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 text-white text-sm font-bold cursor-pointer"
+                disabled={isExportingPdf || pages.length === 0}
+                onClick={() => void handleExportPdf()}
+                className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
               >
-                <Printer className="w-4 h-4" />
-                印刷 ／ PDF保存
+                {isExportingPdf ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    PDFを作成中…
+                  </>
+                ) : isIosDevice ? (
+                  <>
+                    <Share2 className="w-4 h-4" />
+                    PDFを作成・共有／印刷
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" />
+                    PDFを作成・保存
+                  </>
+                )}
               </button>
             </div>
           </div>

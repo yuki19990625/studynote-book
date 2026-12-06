@@ -251,7 +251,7 @@ function doesEraserHitStroke(
   return false;
 }
 
-function drawInkStroke(
+export function drawInkStroke(
   ctx: CanvasRenderingContext2D,
   stroke: InkStroke,
   scaleX: number,
