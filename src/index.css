@@ -320,4 +320,8 @@
     page-break-after: auto;
     break-after: auto;
   }
+
+  .print-exclude-page {
+    display: none !important;
+  }
 }

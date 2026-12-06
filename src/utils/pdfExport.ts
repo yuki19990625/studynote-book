@@ -11,6 +11,7 @@ import {
   type TapeColor,
   type TapePrintMode,
 } from '../types';
+import { renderPdfFileToJpegPages } from './mediaLoader';
 
 export interface ExportNotebookPdfResult {
   blob: Blob;
@@ -19,7 +20,7 @@ export interface ExportNotebookPdfResult {
   pageCount: number;
 }
 
-interface EncodedPdfPage {
+export interface EncodedPdfPage {
   widthPx: number;
   heightPx: number;
   widthPt: number;
@@ -598,7 +599,7 @@ async function renderPageToJpeg(
 /**
  * 複数ページのJPEGストリームから標準PDF 1.4バイナリを構築する
  */
-function buildPdfFromJpegPages(pages: EncodedPdfPage[]): Blob {
+export function buildPdfFromJpegPages(pages: EncodedPdfPage[]): Blob {
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
   let byteLength = 0;
@@ -677,32 +678,44 @@ function buildPdfFromJpegPages(pages: EncodedPdfPage[]): Blob {
   return new Blob(chunks as BlobPart[], { type: 'application/pdf' });
 }
 
+function sanitizePdfBaseName(title: string): string {
+  return (
+    title
+      .replace(/[\\/:*?"<>|]/g, '_')
+      .replace(/\s+/g, ' ')
+      .trim() || 'StudyNote'
+  );
+}
+
 function buildPdfFileName(
   notebookTitle: string,
   printMode: TapePrintMode,
+  selectionPageCount?: number,
 ): string {
-  const safeBase =
-    notebookTitle
-      .replace(/[\\/:*?"<>|]/g, '_')
-      .replace(/\s+/g, ' ')
-      .trim() || 'StudyNote';
-  const suffix =
+  const safeBase = sanitizePdfBaseName(notebookTitle);
+  const modeSuffix =
     printMode === 'blank_box'
       ? '_問題用紙'
       : printMode === 'revealed'
         ? '_解答シート'
         : '';
-  return `${safeBase}${suffix}.pdf`;
+  const selSuffix =
+    typeof selectionPageCount === 'number' && selectionPageCount > 0
+      ? `_選択${selectionPageCount}P`
+      : '';
+  return `${safeBase}${selSuffix}${modeSuffix}.pdf`;
 }
 
 export async function exportNotebookToPdf({
   notebookTitle,
   pages,
   printMode,
+  isPartialSelection = false,
 }: {
   notebookTitle: string;
   pages: NotebookPage[];
   printMode: TapePrintMode;
+  isPartialSelection?: boolean;
 }): Promise<ExportNotebookPdfResult> {
   if (pages.length === 0) {
     throw new Error('出力するページがありません');
@@ -714,7 +727,11 @@ export async function exportNotebookToPdf({
   }
 
   const blob = buildPdfFromJpegPages(encodedPages);
-  const fileName = buildPdfFileName(notebookTitle, printMode);
+  const fileName = buildPdfFileName(
+    notebookTitle,
+    printMode,
+    isPartialSelection ? encodedPages.length : undefined,
+  );
   const file = new File([blob], fileName, { type: 'application/pdf' });
 
   return {
@@ -722,5 +739,50 @@ export async function exportNotebookToPdf({
     file,
     fileName,
     pageCount: encodedPages.length,
+  };
+}
+
+/**
+ * 複数のPDFファイルを順番に結合して1つのPDFファイルを生成する
+ */
+export async function mergePdfFilesToPdf({
+  files,
+  outputTitle,
+  onProgress,
+}: {
+  files: File[];
+  outputTitle: string;
+  onProgress?: (
+    fileIndex: number,
+    totalFiles: number,
+    pageNum: number,
+    totalPages: number,
+  ) => void;
+}): Promise<ExportNotebookPdfResult> {
+  if (files.length === 0) {
+    throw new Error('結合するPDFファイルを選択してください');
+  }
+
+  const allPages: EncodedPdfPage[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const rendered = await renderPdfFileToJpegPages(files[i], (curr, total) => {
+      onProgress?.(i + 1, files.length, curr, total);
+    });
+    allPages.push(...rendered);
+  }
+
+  if (allPages.length === 0) {
+    throw new Error('結合できるページが見つかりませんでした');
+  }
+
+  const blob = buildPdfFromJpegPages(allPages);
+  const fileName = `${sanitizePdfBaseName(outputTitle)}_結合.pdf`;
+  const file = new File([blob], fileName, { type: 'application/pdf' });
+
+  return {
+    blob,
+    file,
+    fileName,
+    pageCount: allPages.length,
   };
 }

@@ -16,6 +16,14 @@ export interface ExtractedImagePage {
   aspectRatio: number;
 }
 
+export interface RenderedPdfPageBinary {
+  widthPx: number;
+  heightPx: number;
+  widthPt: number;
+  heightPt: number;
+  jpegBytes: Uint8Array;
+}
+
 const PDF_TEXT_LAYER_FONT_FAMILY =
   '"Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, -apple-system, sans-serif';
 
@@ -282,4 +290,108 @@ export async function convertPdfToPageDataUrls(
 ): Promise<string[]> {
   const pages = await convertPdfToPages(file, onProgress);
   return pages.map((p) => p.dataUrl);
+}
+
+/**
+ * PDFファイルの総ページ数のみを高速に取得する
+ */
+export async function getPdfPageCount(file: File): Promise<number> {
+  const arrayBuffer = await file.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({
+    data: new Uint8Array(arrayBuffer),
+    cMapUrl: `${import.meta.env.BASE_URL}pdfjs/cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${import.meta.env.BASE_URL}pdfjs/standard_fonts/`,
+    useSystemFonts: true,
+    disableWorkerRendering: true,
+  });
+  try {
+    const pdfDoc = await loadingTask.promise;
+    return pdfDoc.numPages;
+  } finally {
+    void loadingTask.destroy();
+  }
+}
+
+/**
+ * PDFファイルを直接PDF結合出力用の高解像度JPEGバイト列＋ポイントサイズ配列へ変換する
+ */
+export async function renderPdfFileToJpegPages(
+  file: File,
+  onProgress?: (current: number, total: number) => void,
+): Promise<RenderedPdfPageBinary[]> {
+  const arrayBuffer = await file.arrayBuffer();
+  const loadingTask = pdfjsLib.getDocument({
+    data: new Uint8Array(arrayBuffer),
+    cMapUrl: `${import.meta.env.BASE_URL}pdfjs/cmaps/`,
+    cMapPacked: true,
+    standardFontDataUrl: `${import.meta.env.BASE_URL}pdfjs/standard_fonts/`,
+    useSystemFonts: true,
+    disableWorkerRendering: true,
+  });
+
+  try {
+    const pdfDoc = await loadingTask.promise;
+    const total = pdfDoc.numPages;
+    const rendered: RenderedPdfPageBinary[] = [];
+
+    for (let pageNum = 1; pageNum <= total; pageNum++) {
+      const page = await pdfDoc.getPage(pageNum);
+      const baseVp = page.getViewport({ scale: 1 });
+      const scale = Math.min(
+        2.3,
+        Math.max(1.4, 1920 / Math.max(baseVp.width, baseVp.height, 1)),
+      );
+      const viewport = page.getViewport({ scale });
+
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.floor(viewport.width));
+      canvas.height = Math.max(1, Math.floor(viewport.height));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Canvas コンテキストの取得に失敗しました。');
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      await page.render({
+        canvasContext: ctx,
+        canvas,
+        viewport,
+      }).promise;
+
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        canvas.toBlob(
+          (res) => {
+            if (res) resolve(res);
+            else reject(new Error('PDFページの画像変換に失敗しました。'));
+          },
+          'image/jpeg',
+          0.9,
+        );
+      });
+
+      const widthPx = canvas.width;
+      const heightPx = canvas.height;
+      canvas.width = 0;
+      canvas.height = 0;
+
+      const jpegBytes = new Uint8Array(await blob.arrayBuffer());
+      rendered.push({
+        widthPx,
+        heightPx,
+        widthPt: Number(Math.max(1, baseVp.width).toFixed(2)),
+        heightPt: Number(Math.max(1, baseVp.height).toFixed(2)),
+        jpegBytes,
+      });
+
+      page.cleanup();
+      onProgress?.(pageNum, total);
+    }
+
+    return rendered;
+  } finally {
+    void loadingTask.destroy();
+  }
 }

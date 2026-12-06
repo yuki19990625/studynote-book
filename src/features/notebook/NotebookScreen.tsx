@@ -1,5 +1,7 @@
 import {
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Bold,
   Check,
   CheckCircle2,
@@ -10,10 +12,12 @@ import {
   Eye,
   EyeOff,
   FileImage,
+  FilePlus2,
   FileText,
   Grid3X3,
   Hand,
   Highlighter,
+  Layers,
   LayoutGrid,
   List,
   ListOrdered,
@@ -60,9 +64,13 @@ import type {
 import { sanitizeDocHtml } from '../../utils/docHtmlHelper';
 import {
   convertPdfToPages,
+  getPdfPageCount,
   loadImageFileWithAspect,
 } from '../../utils/mediaLoader';
-import { exportNotebookToPdf } from '../../utils/pdfExport';
+import {
+  exportNotebookToPdf,
+  mergePdfFilesToPdf,
+} from '../../utils/pdfExport';
 import {
   clampPct,
   isLandscapeSheet,
@@ -247,6 +255,15 @@ export function NotebookScreen({
   );
   const [selectedPrintOption, setSelectedPrintOption] =
     useState<TapePrintMode>('blank_box');
+  const [exportPageScope, setExportPageScope] = useState<
+    'all' | 'current' | 'selected'
+  >('all');
+  const [selectedExportPageIds, setSelectedExportPageIds] = useState<string[]>(
+    [],
+  );
+  const [activePrintPageIds, setActivePrintPageIds] = useState<string[] | null>(
+    null,
+  );
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [exportedPdf, setExportedPdf] = useState<{
     blobUrl: string;
@@ -256,6 +273,27 @@ export function NotebookScreen({
   } | null>(null);
   const [printError, setPrintError] = useState<string | null>(null);
   const exportedPdfUrlRef = useRef<string | null>(null);
+  const [mergeModalOpen, setMergeModalOpen] = useState(false);
+  const [mergeQueue, setMergeQueue] = useState<
+    Array<{ id: string; file: File; pageCount: number | null }>
+  >([]);
+  const [mergeInsertPosition, setMergeInsertPosition] = useState<
+    'after_current' | 'end' | 'start'
+  >('after_current');
+  const [isMergingPdf, setIsMergingPdf] = useState(false);
+  const [mergeProgressText, setMergeProgressText] = useState<string | null>(
+    null,
+  );
+  const [mergeError, setMergeError] = useState<string | null>(null);
+  const [mergedPdf, setMergedPdf] = useState<{
+    blobUrl: string;
+    file: File;
+    fileName: string;
+    pageCount: number;
+  } | null>(null);
+  const mergedPdfUrlRef = useRef<string | null>(null);
+  const mergeAddInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInsertTargetIndexRef = useRef<number | undefined>(undefined);
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
@@ -291,11 +329,30 @@ export function NotebookScreen({
     clearExportedPdf();
   }, [clearExportedPdf]);
 
+  const clearMergedPdf = useCallback(() => {
+    if (mergedPdfUrlRef.current) {
+      URL.revokeObjectURL(mergedPdfUrlRef.current);
+      mergedPdfUrlRef.current = null;
+    }
+    setMergedPdf(null);
+    setMergeError(null);
+  }, []);
+
+  const closeMergeModal = useCallback(() => {
+    setMergeModalOpen(false);
+    clearMergedPdf();
+    setMergeProgressText(null);
+  }, [clearMergedPdf]);
+
   useEffect(() => {
     return () => {
       if (exportedPdfUrlRef.current) {
         URL.revokeObjectURL(exportedPdfUrlRef.current);
         exportedPdfUrlRef.current = null;
+      }
+      if (mergedPdfUrlRef.current) {
+        URL.revokeObjectURL(mergedPdfUrlRef.current);
+        mergedPdfUrlRef.current = null;
       }
     };
   }, []);
@@ -1096,6 +1153,7 @@ export function NotebookScreen({
         setAddPageMenuOpen(false);
         setMoreMenuOpen(false);
         closePrintDialog();
+        closeMergeModal();
         setSelectionPopup(null);
         return;
       }
@@ -1176,13 +1234,19 @@ export function NotebookScreen({
 
   const handleAddBackgroundPages = async (
     items: BackgroundPageImportInput[],
+    insertAtIndex?: number,
   ) => {
+    if (items.length === 0) return;
     const now = Date.now();
-    const startOrder = pages.length;
+    const safeInsertIndex =
+      typeof insertAtIndex === 'number'
+        ? Math.max(0, Math.min(pages.length, insertAtIndex))
+        : pages.length;
+
     const newPages: NotebookPage[] = items.map((item, idx) => ({
       id: makeId('pg'),
       notebookId: notebook.id,
-      order: startOrder + idx,
+      order: safeInsertIndex + idx,
       template: 'blank',
       backgroundDataUrl: item.dataUrl,
       backgroundAspectRatio: item.aspectRatio,
@@ -1195,24 +1259,50 @@ export function NotebookScreen({
       createdAt: now + idx,
       updatedAt: now + idx,
     }));
+
     await db.transaction('rw', [db.pages, db.notebooks], async () => {
+      if (safeInsertIndex < pages.length) {
+        for (let i = safeInsertIndex; i < pages.length; i++) {
+          await db.pages.update(pages[i].id, {
+            order: i + newPages.length,
+          });
+        }
+      }
       await db.pages.bulkAdd(newPages);
       await db.notebooks.update(notebook.id, { updatedAt: now });
     });
-    window.setTimeout(() => scrollToPage(startOrder), 100);
+    setCurrentPageIndex(safeInsertIndex);
+    window.setTimeout(() => scrollToPage(safeInsertIndex), 100);
   };
 
-  // ＋ボタンからの PDF / 画像ダイレクト追加
-  const handleImportPdfAppend = async (file: File | undefined) => {
-    if (!file) return;
+  // ＋ボタンからの PDF / 画像ダイレクト挿入・追加
+  const handleImportPdfFiles = async (
+    files: FileList | File[] | null,
+    insertAtIndex?: number,
+  ) => {
+    if (!files || files.length === 0) return;
+    const fileList = Array.from(files);
     setBusyMessage('PDFページを読み込んでいます…');
     try {
-      const extractedPages = await convertPdfToPages(file, (curr, total) => {
-        setBusyMessage(`PDF変換中 (${curr} / ${total} ページ)…`);
-      });
-      if (extractedPages.length > 0) {
-        await handleAddBackgroundPages(extractedPages);
-        showNotice(`PDFから ${extractedPages.length} ページを追加しました`);
+      const allExtracted: BackgroundPageImportInput[] = [];
+      for (let i = 0; i < fileList.length; i++) {
+        const f = fileList[i];
+        const extracted = await convertPdfToPages(f, (curr, total) => {
+          setBusyMessage(
+            fileList.length > 1
+              ? `PDF変換中 (${i + 1}/${fileList.length}件目: ${curr} / ${total} ページ)…`
+              : `PDF変換中 (${curr} / ${total} ページ)…`,
+          );
+        });
+        allExtracted.push(...extracted);
+      }
+      if (allExtracted.length > 0) {
+        await handleAddBackgroundPages(allExtracted, insertAtIndex);
+        const insertedLabel =
+          typeof insertAtIndex === 'number' && insertAtIndex < pages.length
+            ? `${insertAtIndex + 1}ページ目にPDFから ${allExtracted.length} ページを挿入しました`
+            : `PDFから ${allExtracted.length} ページを追加しました`;
+        showNotice(insertedLabel);
       }
     } catch (err) {
       console.error(err);
@@ -1358,16 +1448,38 @@ export function NotebookScreen({
     }
   };
 
+  const targetExportPages = useMemo(() => {
+    if (exportPageScope === 'current') {
+      return currentPage ? [currentPage] : [];
+    }
+    if (exportPageScope === 'selected') {
+      return pages.filter((p) => selectedExportPageIds.includes(p.id));
+    }
+    return pages;
+  }, [exportPageScope, currentPage, pages, selectedExportPageIds]);
+
+  const handleExportSelectedPages = useCallback(
+    (pageIds: string[]) => {
+      setThumbnailsOpen(false);
+      setExportPageScope('selected');
+      setSelectedExportPageIds(pageIds);
+      clearExportedPdf();
+      setPrintDialogOpen(true);
+    },
+    [clearExportedPdf],
+  );
+
   // オフライン完結・マルチページPDFの生成と保存／共有
   const handleExportPdf = async () => {
-    if (isExportingPdf || pages.length === 0) return;
+    if (isExportingPdf || targetExportPages.length === 0) return;
     setIsExportingPdf(true);
     clearExportedPdf();
     try {
       const result = await exportNotebookToPdf({
         notebookTitle: notebook.title,
-        pages,
+        pages: targetExportPages,
         printMode: selectedPrintOption,
+        isPartialSelection: exportPageScope !== 'all',
       });
       const blobUrl = URL.createObjectURL(result.blob);
       exportedPdfUrlRef.current = blobUrl;
@@ -1397,22 +1509,148 @@ export function NotebookScreen({
 
   // ブラウザ直接印刷の実行（クリックイベント内で同期的に window.print() を呼び出し、afterprint で元に戻す）
   const handleExecutePrint = () => {
+    if (targetExportPages.length === 0) return;
+    const targetIds =
+      exportPageScope === 'all' ? null : targetExportPages.map((p) => p.id);
+
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
       window.removeEventListener('afterprint', cleanup);
       setActivePrintMode(null);
+      setActivePrintPageIds(null);
     };
 
     flushSync(() => {
       closePrintDialog();
+      setActivePrintPageIds(targetIds);
       setActivePrintMode(selectedPrintOption);
     });
 
     window.addEventListener('afterprint', cleanup);
     window.print();
     window.setTimeout(cleanup, 1500);
+  };
+
+  // --- 複数PDFの結合・挿入 ---
+  const handleAddFilesToMergeQueue = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    clearMergedPdf();
+    const added = Array.from(files).map((file) => ({
+      id: makeId('mpdf'),
+      file,
+      pageCount: null as number | null,
+    }));
+    setMergeQueue((prev) => [...prev, ...added]);
+
+    for (const item of added) {
+      try {
+        const count = await getPdfPageCount(item.file);
+        setMergeQueue((prev) =>
+          prev.map((q) => (q.id === item.id ? { ...q, pageCount: count } : q)),
+        );
+      } catch {
+        // ページ数取得失敗時は null のまま
+      }
+    }
+  };
+
+  const handleMoveMergeItem = (index: number, delta: -1 | 1) => {
+    const nextIdx = index + delta;
+    if (nextIdx < 0 || nextIdx >= mergeQueue.length) return;
+    clearMergedPdf();
+    setMergeQueue((prev) => {
+      const copy = [...prev];
+      [copy[index], copy[nextIdx]] = [copy[nextIdx], copy[index]];
+      return copy;
+    });
+  };
+
+  const handleRemoveMergeItem = (id: string) => {
+    clearMergedPdf();
+    setMergeQueue((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleInsertMergedIntoNotebook = async () => {
+    if (isMergingPdf || mergeQueue.length === 0) return;
+    setIsMergingPdf(true);
+    clearMergedPdf();
+    setMergeProgressText('PDFを読み込んで結合しています…');
+    try {
+      const allExtracted: BackgroundPageImportInput[] = [];
+      for (let i = 0; i < mergeQueue.length; i++) {
+        const f = mergeQueue[i].file;
+        const extracted = await convertPdfToPages(f, (curr, total) => {
+          setMergeProgressText(
+            `結合・変換中 (${i + 1}/${mergeQueue.length}件目: ${curr} / ${total} ページ)…`,
+          );
+        });
+        allExtracted.push(...extracted);
+      }
+      if (allExtracted.length > 0) {
+        const insertIdx =
+          mergeInsertPosition === 'start'
+            ? 0
+            : mergeInsertPosition === 'after_current'
+              ? Math.min(currentPageIndex + 1, pages.length)
+              : pages.length;
+        await handleAddBackgroundPages(allExtracted, insertIdx);
+        closeMergeModal();
+        showNotice(
+          `${mergeQueue.length}件のPDF（計${allExtracted.length}ページ）をノートに挿入しました`,
+        );
+      }
+    } catch (err) {
+      console.error('[PDF Merge Insert Error]', err);
+      setMergeError(
+        err instanceof Error ? err.message : 'PDFの結合・挿入に失敗しました',
+      );
+    } finally {
+      setIsMergingPdf(false);
+      setMergeProgressText(null);
+    }
+  };
+
+  const handleCreateMergedPdf = async () => {
+    if (isMergingPdf || mergeQueue.length === 0) return;
+    setIsMergingPdf(true);
+    clearMergedPdf();
+    setMergeProgressText('結合PDFを作成しています…');
+    try {
+      const result = await mergePdfFilesToPdf({
+        files: mergeQueue.map((q) => q.file),
+        outputTitle: notebook.title,
+        onProgress: (fileIndex, totalFiles, pageNum, totalPages) => {
+          setMergeProgressText(
+            `PDF結合中 (${fileIndex}/${totalFiles}件目: ${pageNum} / ${totalPages} ページ)…`,
+          );
+        },
+      });
+      const blobUrl = URL.createObjectURL(result.blob);
+      mergedPdfUrlRef.current = blobUrl;
+      setMergedPdf({
+        blobUrl,
+        file: result.file,
+        fileName: result.fileName,
+        pageCount: result.pageCount,
+      });
+
+      if (canSharePdfFile(result.file)) {
+        await handleShareReadyPdf(result.file, result.fileName);
+      } else {
+        triggerPdfDownload(blobUrl, result.fileName);
+        showNotice(`結合PDF（${result.pageCount}ページ）を保存しました`);
+      }
+    } catch (err) {
+      console.error('[PDF Merge Export Error]', err);
+      setMergeError(
+        err instanceof Error ? err.message : '結合PDFの作成に失敗しました',
+      );
+    } finally {
+      setIsMergingPdf(false);
+      setMergeProgressText(null);
+    }
   };
 
   const hasAnyLandscapePage = useMemo(
@@ -1743,12 +1981,42 @@ export function NotebookScreen({
                     type="button"
                     onClick={() => {
                       setAddPageMenuOpen(false);
+                      pdfInsertTargetIndexRef.current = Math.min(
+                        currentPageIndex + 1,
+                        pages.length,
+                      );
                       pdfInsertInputRef.current?.click();
                     }}
                     className="w-full px-4 py-2.5 text-left flex items-center gap-2.5 text-slate-800 hover:bg-slate-50 font-semibold cursor-pointer"
                   >
-                    <FileText className="w-4 h-4 text-rose-500" />
-                    <span>PDFを読み込んで追加…</span>
+                    <FilePlus2 className="w-4 h-4 text-rose-500" />
+                    <span>現在ページの後ろにPDFを挿入…</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddPageMenuOpen(false);
+                      pdfInsertTargetIndexRef.current = undefined;
+                      pdfInsertInputRef.current?.click();
+                    }}
+                    className="w-full px-4 py-2.5 text-left flex items-center gap-2.5 text-slate-800 hover:bg-slate-50 font-semibold cursor-pointer"
+                  >
+                    <FileText className="w-4 h-4 text-indigo-500" />
+                    <span>末尾にPDFを追加…</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddPageMenuOpen(false);
+                      clearMergedPdf();
+                      setMergeModalOpen(true);
+                    }}
+                    className="w-full px-4 py-2.5 text-left flex items-center gap-2.5 text-slate-800 hover:bg-slate-50 font-semibold cursor-pointer"
+                  >
+                    <Layers className="w-4 h-4 text-amber-500" />
+                    <span>複数PDFを結合・挿入…</span>
                   </button>
 
                   <button
@@ -1769,9 +2037,12 @@ export function NotebookScreen({
                 ref={pdfInsertInputRef}
                 type="file"
                 accept="application/pdf,.pdf"
+                multiple
                 className="hidden"
                 onChange={(e) => {
-                  void handleImportPdfAppend(e.target.files?.[0]);
+                  const targetIdx = pdfInsertTargetIndexRef.current;
+                  pdfInsertTargetIndexRef.current = undefined;
+                  void handleImportPdfFiles(e.target.files, targetIdx);
                   e.target.value = '';
                 }}
               />
@@ -2373,7 +2644,11 @@ export function NotebookScreen({
                     ? { width: '100%', maxWidth: `${portraitWidthPx}px` }
                     : undefined
                 }
-                className="notebook-page-print-item w-full mx-auto"
+                className={`notebook-page-print-item w-full mx-auto ${
+                  activePrintPageIds && !activePrintPageIds.includes(page.id)
+                    ? 'print-exclude-page'
+                    : ''
+                }`}
               >
                 <PageSheetCanvas
                   page={page}
@@ -2429,6 +2704,11 @@ export function NotebookScreen({
         onAddBackgroundPages={handleAddBackgroundPages}
         onMovePage={handleMovePage}
         onDeletePage={handleDeletePage}
+        onOpenMergePdfModal={() => {
+          clearMergedPdf();
+          setMergeModalOpen(true);
+        }}
+        onExportSelectedPages={handleExportSelectedPages}
       />
 
       {/* 印刷／PDF保存オプションモーダル */}
@@ -2454,6 +2734,106 @@ export function NotebookScreen({
                 ホーム画面アプリではSafari標準の直接印刷が制限されるため、PDFを作成して共有メニューから「プリント」または「“ファイル”に保存」を行ってください。
               </div>
             )}
+
+            {/* 出力対象ページ */}
+            <div className="space-y-2">
+              <div className="text-xs font-bold text-slate-700">
+                出力対象ページ（{targetExportPages.length} / {pages.length} ページ）
+              </div>
+              <div className="grid grid-cols-3 gap-1.5 text-xs">
+                {(
+                  [
+                    { id: 'all', label: `全ページ (${pages.length})` },
+                    { id: 'current', label: `現在 (P.${currentPageIndex + 1})` },
+                    { id: 'selected', label: 'ページを選択' },
+                  ] as const
+                ).map((scope) => {
+                  const active = exportPageScope === scope.id;
+                  return (
+                    <button
+                      key={scope.id}
+                      type="button"
+                      onClick={() => {
+                        setExportPageScope(scope.id);
+                        if (
+                          scope.id === 'selected' &&
+                          selectedExportPageIds.length === 0 &&
+                          currentPage
+                        ) {
+                          setSelectedExportPageIds([currentPage.id]);
+                        }
+                        clearExportedPdf();
+                      }}
+                      className={`px-2.5 py-2 rounded-xl border font-bold text-center transition-colors cursor-pointer ${
+                        active
+                          ? 'border-sky-500 bg-sky-50 text-sky-700'
+                          : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'
+                      }`}
+                    >
+                      {scope.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {exportPageScope === 'selected' && (
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2.5">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-slate-600">
+                      出力するページ番号をタップ
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedExportPageIds(pages.map((p) => p.id));
+                          clearExportedPdf();
+                        }}
+                        className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 font-semibold hover:bg-slate-100 cursor-pointer"
+                      >
+                        全選択
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedExportPageIds([]);
+                          clearExportedPdf();
+                        }}
+                        className="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      >
+                        解除
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                    {pages.map((p, idx) => {
+                      const picked = selectedExportPageIds.includes(p.id);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedExportPageIds((prev) =>
+                              prev.includes(p.id)
+                                ? prev.filter((id) => id !== p.id)
+                                : [...prev, p.id],
+                            );
+                            clearExportedPdf();
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                            picked
+                              ? 'bg-sky-500 border-sky-500 text-white'
+                              : 'bg-white border-slate-200 text-slate-600 hover:border-sky-300'
+                          }`}
+                        >
+                          P.{idx + 1}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
 
             <div className="space-y-2.5 text-xs">
               {(
@@ -2564,8 +2944,9 @@ export function NotebookScreen({
               {!isIosStandalonePwa && (
                 <button
                   type="button"
+                  disabled={targetExportPages.length === 0}
                   onClick={handleExecutePrint}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-sm font-semibold cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 text-sm font-semibold cursor-pointer"
                 >
                   <Printer className="w-4 h-4" />
                   ブラウザで印刷
@@ -2573,7 +2954,7 @@ export function NotebookScreen({
               )}
               <button
                 type="button"
-                disabled={isExportingPdf || pages.length === 0}
+                disabled={isExportingPdf || targetExportPages.length === 0}
                 onClick={() => void handleExportPdf()}
                 className="inline-flex items-center gap-1.5 px-5 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-60 text-white text-sm font-bold cursor-pointer"
               >
@@ -2591,6 +2972,252 @@ export function NotebookScreen({
                   <>
                     <Download className="w-4 h-4" />
                     PDFを作成・保存
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 複数PDFの結合・挿入モーダル */}
+      {mergeModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4 no-print">
+          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-lg w-full max-h-[88dvh] overflow-y-auto p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Layers className="w-5 h-5 text-amber-500" />
+                <h2 className="text-base font-bold text-slate-900">
+                  複数PDFを結合・ノートへ挿入
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={closeMergeModal}
+                aria-label="閉じる"
+                className="p-1 rounded-full text-slate-400 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs text-slate-500">
+                複数のPDFを追加して順番を並べ替え、1つのPDF保存またはこのノートへの挿入が行えます。
+              </p>
+              <button
+                type="button"
+                disabled={isMergingPdf}
+                onClick={() => mergeAddInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold shrink-0 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                PDFを追加
+              </button>
+              <input
+                ref={mergeAddInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  void handleAddFilesToMergeQueue(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+
+            {mergeQueue.length === 0 ? (
+              <div className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/70 py-8 px-4 text-center space-y-2">
+                <FileText className="w-8 h-8 text-slate-300 mx-auto" />
+                <div className="text-xs font-semibold text-slate-500">
+                  結合したいPDFファイルを追加してください（複数選択可）
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                {mergeQueue.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="w-5 h-5 rounded-full bg-slate-200 text-slate-700 font-bold flex items-center justify-center text-[11px] shrink-0">
+                        {idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-800 truncate">
+                          {item.file.name}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {item.pageCount !== null
+                            ? `${item.pageCount} ページ`
+                            : 'ページ数確認中…'}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={idx === 0 || isMergingPdf}
+                        onClick={() => handleMoveMergeItem(idx, -1)}
+                        title="上へ移動"
+                        className="p-1.5 rounded-lg hover:bg-slate-200 disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowUp className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === mergeQueue.length - 1 || isMergingPdf}
+                        onClick={() => handleMoveMergeItem(idx, 1)}
+                        title="下へ移動"
+                        className="p-1.5 rounded-lg hover:bg-slate-200 disabled:opacity-30 cursor-pointer"
+                      >
+                        <ArrowDown className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isMergingPdf}
+                        onClick={() => handleRemoveMergeItem(item.id)}
+                        title="リストから削除"
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {mergeQueue.length > 0 && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-bold text-slate-700">
+                  ノートへ挿入する場合の位置
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 text-xs">
+                  {(
+                    [
+                      {
+                        id: 'after_current',
+                        label: `P.${currentPageIndex + 1}の後ろ`,
+                      },
+                      { id: 'end', label: '末尾に追加' },
+                      { id: 'start', label: '先頭に挿入' },
+                    ] as const
+                  ).map((pos) => (
+                    <button
+                      key={pos.id}
+                      type="button"
+                      onClick={() => setMergeInsertPosition(pos.id)}
+                      className={`px-2.5 py-2 rounded-xl border font-bold cursor-pointer ${
+                        mergeInsertPosition === pos.id
+                          ? 'border-sky-500 bg-sky-50 text-sky-700'
+                          : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'
+                      }`}
+                    >
+                      {pos.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {mergeProgressText && (
+              <div className="rounded-2xl bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 text-xs text-indigo-800 font-medium flex items-center gap-2">
+                <Loader2 className="w-4 h-4 animate-spin text-indigo-600 shrink-0" />
+                <span>{mergeProgressText}</span>
+              </div>
+            )}
+
+            {mergeError && (
+              <div className="rounded-2xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs text-rose-700 font-medium">
+                {mergeError}
+              </div>
+            )}
+
+            {mergedPdf && (
+              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-3.5 space-y-2.5">
+                <div className="flex items-start gap-2 text-emerald-900">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold">
+                      結合PDFが完成しました（{mergedPdf.pageCount}ページ）
+                    </div>
+                    <div className="text-[11px] text-emerald-700 truncate">
+                      {mergedPdf.fileName}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {canSharePdfFile(mergedPdf.file) && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleShareReadyPdf(
+                          mergedPdf.file,
+                          mergedPdf.fileName,
+                        )
+                      }
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5" />
+                      共有 ／ プリント
+                    </button>
+                  )}
+                  <a
+                    href={mergedPdf.blobUrl}
+                    download={mergedPdf.fileName}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-100/70 text-emerald-800 border border-emerald-300 text-xs font-bold"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    PDFをダウンロード
+                  </a>
+                  <a
+                    href={mergedPdf.blobUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-100/70 text-emerald-800 border border-emerald-300 text-xs font-bold"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    別タブで開く
+                  </a>
+                </div>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={closeMergeModal}
+                className="px-3.5 py-2 rounded-xl text-sm text-slate-600 hover:bg-slate-100 cursor-pointer"
+              >
+                閉じる
+              </button>
+              <button
+                type="button"
+                disabled={isMergingPdf || mergeQueue.length === 0}
+                onClick={() => void handleInsertMergedIntoNotebook()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-700 text-xs font-bold cursor-pointer"
+              >
+                <FilePlus2 className="w-4 h-4" />
+                このノートに結合して挿入
+              </button>
+              <button
+                type="button"
+                disabled={isMergingPdf || mergeQueue.length === 0}
+                onClick={() => void handleCreateMergedPdf()}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-500 hover:bg-sky-600 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+              >
+                {isMergingPdf ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    処理中…
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" />
+                    結合して1つのPDFに保存
                   </>
                 )}
               </button>
