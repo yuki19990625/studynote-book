@@ -110,7 +110,7 @@ const STAMP_SIZE_PRESETS = [
 
 type BlockHeadingTag = 'H1' | 'H2' | 'P';
 
-const FINGER_SCROLL_STORAGE_KEY = 'studynote_finger_scroll_only_v1';
+const FINGER_SCROLL_STORAGE_KEY = 'studynote_pencil_only_edit_v2';
 
 interface SelectionPopupState {
   top: number;
@@ -206,12 +206,13 @@ export function NotebookScreen({
   const [isBulletList, setIsBulletList] = useState<boolean>(false);
   const [isNumberList, setIsNumberList] = useState<boolean>(false);
 
-  // Apple Pencilと指の分離設定（初期値はfalse：指だけでもそのまま描画・テープ・テキスト操作可能）
+  // 紙面編集のApple Pencil専用モード設定（初期値はtrue：指はスクロール・ズーム・暗記タップ専用）
   const [fingerScrollOnly, setFingerScrollOnly] = useState<boolean>(() => {
     try {
-      return window.localStorage.getItem(FINGER_SCROLL_STORAGE_KEY) === 'true';
+      const saved = window.localStorage.getItem(FINGER_SCROLL_STORAGE_KEY);
+      return saved === null ? true : saved === 'true';
     } catch {
-      return false;
+      return true;
     }
   });
 
@@ -1781,7 +1782,7 @@ export function NotebookScreen({
                     className="w-full px-4 py-2 text-left flex items-center justify-between gap-2 text-slate-700 hover:bg-slate-50 cursor-pointer"
                   >
                     <span className="font-medium">
-                      指はスクロール（Apple Pencil優先）
+                      紙面編集はApple Pencilのみ（指はスクロール）
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
@@ -2216,16 +2217,17 @@ export function NotebookScreen({
                   activeTool === 'pen' ||
                   activeTool === 'highlighter' ||
                   activeTool === 'eraser' ||
-                  activeTool === 'stamp') && (
+                  activeTool === 'stamp' ||
+                  activeTool === 'text') && (
                   <>
                     <span className="w-px h-4 bg-slate-300 shrink-0" />
                     <button
                       type="button"
                       onClick={() => handleToggleFingerScrollOnly(false)}
-                      title="現在Apple Pencil優先のため指での描画が無効です。タップすると指でも描けるようになります"
+                      title="現在Apple Pencil専用のため指での紙面編集が無効です。タップすると指でも編集できるようになります"
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-bold cursor-pointer shrink-0"
                     >
-                      <span>ペン優先中（解除）</span>
+                      <span>Apple Pencil専用（解除）</span>
                     </button>
                   </>
                 )}

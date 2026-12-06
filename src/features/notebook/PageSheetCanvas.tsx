@@ -455,6 +455,7 @@ function calcContainBoxStyle(
 interface FloatingTextBoxItemProps {
   textBox: TextBoxItem;
   isBoxEditable: boolean;
+  fingerScrollOnly: boolean;
   isSelected: boolean;
   shouldAutoFocus: boolean;
   isDraggingThisBox: boolean;
@@ -477,6 +478,7 @@ interface FloatingTextBoxItemProps {
 function FloatingTextBoxItem({
   textBox,
   isBoxEditable,
+  fingerScrollOnly,
   isSelected,
   shouldAutoFocus,
   isDraggingThisBox,
@@ -493,6 +495,8 @@ function FloatingTextBoxItem({
   const lastCommittedTextRef = useRef<string>('');
   const isComposingRef = useRef<boolean>(false);
   const suppressBlurDeleteRef = useRef<boolean>(false);
+  const lastBoxPointerTypeRef = useRef<string | null>(null);
+  const rejectedTouchFocusRef = useRef<boolean>(false);
   const saveTimerRef = useRef<number | null>(null);
   const boxIdRef = useRef<string | null>(null);
 
@@ -605,6 +609,7 @@ function FloatingTextBoxItem({
     const el = boxEditorRef.current;
     if (!el) return;
     const raf = window.requestAnimationFrame(() => {
+      lastBoxPointerTypeRef.current = null;
       el.focus({ preventScroll: true });
       const sel = window.getSelection();
       if (sel) {
@@ -655,6 +660,8 @@ function FloatingTextBoxItem({
       }}
       onPointerDown={(e) => {
         if (!isBoxEditable) return;
+        lastBoxPointerTypeRef.current = e.pointerType;
+        if (e.pointerType === 'touch' && fingerScrollOnly) return;
         e.stopPropagation();
         onSelect();
       }}
@@ -675,11 +682,14 @@ function FloatingTextBoxItem({
             title="ドラッグしてテキストを移動"
             onMouseDown={(e) => e.preventDefault()}
             onPointerDown={(e) => {
+              if (e.pointerType === 'touch' && fingerScrollOnly) return;
               markMiniBarInteraction(e);
               flushBoxText(false);
               onStartMove(e, textBox);
             }}
-            className="p-1.5 rounded hover:bg-slate-700 cursor-move touch-none text-slate-300 hover:text-white"
+            className={`p-1.5 rounded hover:bg-slate-700 cursor-move text-slate-300 hover:text-white ${
+              fingerScrollOnly ? 'touch-pan-x touch-pan-y' : 'touch-none'
+            }`}
           >
             <GripHorizontal className="w-4 h-4" />
           </button>
@@ -752,6 +762,12 @@ function FloatingTextBoxItem({
         data-empty={textBox.text.trim().length === 0 ? 'true' : 'false'}
         data-placeholder="テキストを入力…"
         onFocus={() => {
+          if (fingerScrollOnly && lastBoxPointerTypeRef.current === 'touch') {
+            rejectedTouchFocusRef.current = true;
+            boxEditorRef.current?.blur();
+            return;
+          }
+          lastBoxPointerTypeRef.current = null;
           try {
             document.execCommand('defaultParagraphSeparator', false, 'div');
           } catch {
@@ -759,7 +775,14 @@ function FloatingTextBoxItem({
           }
           onSelect();
         }}
-        onBlur={() => flushBoxText(true)}
+        onBlur={() => {
+          lastBoxPointerTypeRef.current = null;
+          if (rejectedTouchFocusRef.current) {
+            rejectedTouchFocusRef.current = false;
+            return;
+          }
+          flushBoxText(true);
+        }}
         onInput={scheduleBoxSave}
         onCompositionStart={() => {
           isComposingRef.current = true;
@@ -791,11 +814,14 @@ function FloatingTextBoxItem({
           title="ドラッグして横幅を調整"
           onMouseDown={(e) => e.preventDefault()}
           onPointerDown={(e) => {
+            if (e.pointerType === 'touch' && fingerScrollOnly) return;
             markMiniBarInteraction(e);
             flushBoxText(false);
             onStartResizeWidth(e, textBox);
           }}
-          className="absolute -right-4 top-1/2 -translate-y-1/2 w-8 h-11 flex items-center justify-center touch-none cursor-ew-resize no-print"
+          className={`absolute -right-4 top-1/2 -translate-y-1/2 w-8 h-11 flex items-center justify-center cursor-ew-resize no-print ${
+            fingerScrollOnly ? 'touch-pan-x touch-pan-y' : 'touch-none'
+          }`}
         >
           <span className="w-3.5 h-8 rounded-full bg-sky-500 border-2 border-white shadow pointer-events-none" />
         </div>
@@ -837,6 +863,7 @@ export function PageSheetCanvas({
   const activePointerIdRef = useRef<number | null>(null);
   const activePointerTypeRef = useRef<string | null>(null);
   const activeSheetPointerTypeRef = useRef<string | null>(null);
+  const lastSheetPointerTypeRef = useRef<string | null>(null);
   const erasingIdsRef = useRef<Set<string>>(new Set());
   const pendingPdfTapRef = useRef<{
     pointerId: number;
@@ -1018,6 +1045,7 @@ export function PageSheetCanvas({
       setAutoFocusTextBoxId(null);
     }
     pendingStampTapRef.current = null;
+    lastSheetPointerTypeRef.current = null;
     setEraserCursor(null);
   }, [activeTool]);
 
@@ -1155,15 +1183,22 @@ export function PageSheetCanvas({
     };
   }, [isInkTool, fingerScrollOnly]);
 
-  // テープ・スタンプ編集モード時もApple Pencil操作中は画面スクロールを抑止
+  // テープ・スタンプ・テキスト編集モード時もApple Pencil操作中は画面スクロールを抑止
   useEffect(() => {
     const sheet = sheetRef.current;
-    if (!sheet || (activeTool !== 'tape' && activeTool !== 'stamp')) return;
+    if (
+      !sheet ||
+      (activeTool !== 'tape' &&
+        activeTool !== 'stamp' &&
+        activeTool !== 'text')
+    ) {
+      return;
+    }
 
     const handleTouchBlockScroll = (e: TouchEvent) => {
       const isStylus =
         hasStylusTouch(e) || activeSheetPointerTypeRef.current === 'pen';
-      if (activeTool === 'stamp') {
+      if (activeTool === 'stamp' || activeTool === 'text') {
         if (isStylus) {
           if (e.cancelable) e.preventDefault();
         }
@@ -1243,6 +1278,10 @@ export function PageSheetCanvas({
   };
 
   const handleEditorFocus = () => {
+    if (fingerScrollOnly && lastSheetPointerTypeRef.current === 'touch') {
+      editorRef.current?.blur();
+      return;
+    }
     setSelectedTextBoxId(null);
     onFocusPage?.(page.id);
     try {
@@ -1493,6 +1532,7 @@ export function PageSheetCanvas({
     const pos = clientToPct(e.clientX, e.clientY);
     if (!pos) return;
     safeSetPointerCapture(sheetRef.current, e.pointerId);
+    activeSheetPointerTypeRef.current = e.pointerType;
     setSelectedTextBoxId(tb.id);
     setTextDrag({
       kind: 'move',
@@ -1515,6 +1555,7 @@ export function PageSheetCanvas({
     const pos = clientToPct(e.clientX, e.clientY);
     if (!pos) return;
     safeSetPointerCapture(sheetRef.current, e.pointerId);
+    activeSheetPointerTypeRef.current = e.pointerType;
     setSelectedTextBoxId(tb.id);
     setTextDrag({
       kind: 'resize_w',
@@ -1815,6 +1856,7 @@ export function PageSheetCanvas({
 
     if (textDrag && textDrag.pointerId === e.pointerId) {
       safeReleasePointerCapture(e.currentTarget, e.pointerId);
+      activeSheetPointerTypeRef.current = null;
       if (textDrag.hasMoved && liveTextBoxes) {
         const movedById = new Map(liveTextBoxes.map((b) => [b.id, b]));
         onCommitPageChange(page.id, (prev) => ({
@@ -1851,6 +1893,7 @@ export function PageSheetCanvas({
       setTapeDrag(null);
     }
     if (textDrag && textDrag.pointerId === e.pointerId) {
+      activeSheetPointerTypeRef.current = null;
       setLiveTextBoxes(null);
       setTextDrag(null);
     }
@@ -1860,6 +1903,9 @@ export function PageSheetCanvas({
     <div
       ref={sheetRef}
       data-sheet-page-id={page.id}
+      onPointerDownCapture={(e) => {
+        lastSheetPointerTypeRef.current = e.pointerType;
+      }}
       onPointerDown={handleSheetPointerDown}
       onPointerMove={handleSheetPointerMove}
       onPointerUp={handleSheetPointerUp}
@@ -1994,6 +2040,7 @@ export function PageSheetCanvas({
                 key={tb.id}
                 textBox={tb}
                 isBoxEditable={isBoxTextEditable}
+                fingerScrollOnly={fingerScrollOnly}
                 isSelected={isSelected}
                 shouldAutoFocus={shouldFocus}
                 isDraggingThisBox={textDrag?.textId === tb.id}
@@ -2077,6 +2124,7 @@ export function PageSheetCanvas({
                 }}
                 onPointerDown={(e) => {
                   if (!isStampTool) return;
+                  if (e.pointerType === 'touch' && fingerScrollOnly) return;
                   if (e.pointerType !== 'pen' && !e.isPrimary) return;
                   e.preventDefault();
                   e.stopPropagation();
@@ -2098,7 +2146,9 @@ export function PageSheetCanvas({
                 }}
                 className={`absolute rounded-full ${
                   isStampTool
-                    ? 'pointer-events-auto cursor-move touch-none'
+                    ? `pointer-events-auto cursor-move ${
+                        fingerScrollOnly ? 'touch-pan-x touch-pan-y' : 'touch-none'
+                      }`
                     : 'pointer-events-none'
                 } ${
                   isSelected
@@ -2375,13 +2425,14 @@ export function PageSheetCanvas({
                 top: `${tape.y}%`,
                 width: `${tape.width}%`,
                 height: `${tape.height}%`,
-                touchAction: 'none',
+                touchAction: fingerScrollOnly ? 'pan-x pan-y' : 'none',
                 backgroundColor: palette.solidBg,
                 borderColor: palette.solidBorder,
                 backgroundImage:
                   'repeating-linear-gradient(-45deg, rgba(255,255,255,0.18) 0px, rgba(255,255,255,0.18) 7px, transparent 7px, transparent 14px)',
               }}
               onPointerDown={(e) => {
+                if (e.pointerType === 'touch' && fingerScrollOnly) return;
                 if (e.pointerType !== 'pen' && !e.isPrimary) return;
                 e.preventDefault();
                 e.stopPropagation();
@@ -2459,6 +2510,7 @@ export function PageSheetCanvas({
               <div
                 title="ドラッグしてサイズ変更"
                 onPointerDown={(e) => {
+                  if (e.pointerType === 'touch' && fingerScrollOnly) return;
                   if (e.pointerType !== 'pen' && !e.isPrimary) return;
                   e.preventDefault();
                   e.stopPropagation();
@@ -2481,7 +2533,9 @@ export function PageSheetCanvas({
                     hasMoved: false,
                   });
                 }}
-                className="absolute -right-4 -bottom-4 w-9 h-9 flex items-center justify-center touch-none cursor-nwse-resize"
+                className={`absolute -right-4 -bottom-4 w-9 h-9 flex items-center justify-center cursor-nwse-resize ${
+                  fingerScrollOnly ? 'touch-pan-x touch-pan-y' : 'touch-none'
+                }`}
               >
                 <span className="w-4 h-4 rounded-full bg-white border-2 border-slate-900 shadow pointer-events-none" />
               </div>
