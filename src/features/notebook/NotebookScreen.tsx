@@ -2210,27 +2210,6 @@ export function NotebookScreen({
                   )}
                 </>
               )}
-
-              {/* Apple Pencil優先モード時の分かりやすいワンタップ解除チップ */}
-              {fingerScrollOnly &&
-                (activeTool === 'tape' ||
-                  activeTool === 'pen' ||
-                  activeTool === 'highlighter' ||
-                  activeTool === 'eraser' ||
-                  activeTool === 'stamp' ||
-                  activeTool === 'text') && (
-                  <>
-                    <span className="w-px h-4 bg-slate-300 shrink-0" />
-                    <button
-                      type="button"
-                      onClick={() => handleToggleFingerScrollOnly(false)}
-                      title="現在Apple Pencil専用のため指での紙面編集が無効です。タップすると指でも編集できるようになります"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-bold cursor-pointer shrink-0"
-                    >
-                      <span>Apple Pencil専用（解除）</span>
-                    </button>
-                  </>
-                )}
             </div>
           </div>
         )}
