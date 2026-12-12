@@ -5,6 +5,7 @@ import {
   Bold,
   Check,
   CheckCircle2,
+  Cloud,
   Copy,
   Download,
   Eraser,
@@ -49,6 +50,11 @@ import {
   type WheelEvent as ReactWheelEvent,
 } from 'react';
 import { flushSync } from 'react-dom';
+import {
+  GoogleDriveModal,
+  type DriveInsertPosition,
+  type DriveModalTab,
+} from '../../components/GoogleDriveModal';
 import { db, makeId, useDexieLiveQuery } from '../../db/database';
 import type {
   ActiveTool,
@@ -273,6 +279,13 @@ export function NotebookScreen({
   } | null>(null);
   const [printError, setPrintError] = useState<string | null>(null);
   const exportedPdfUrlRef = useRef<string | null>(null);
+  const [driveModalOpen, setDriveModalOpen] = useState(false);
+  const [driveModalTab, setDriveModalTab] = useState<DriveModalTab>('import');
+  const [driveLocalStats, setDriveLocalStats] = useState({
+    notebooksCount: 1,
+    pagesCount: 1,
+    foldersCount: 0,
+  });
   const [mergeModalOpen, setMergeModalOpen] = useState(false);
   const [mergeQueue, setMergeQueue] = useState<
     Array<{ id: string; file: File; pageCount: number | null }>
@@ -328,6 +341,23 @@ export function NotebookScreen({
     setPrintDialogOpen(false);
     clearExportedPdf();
   }, [clearExportedPdf]);
+
+  useEffect(() => {
+    if (!driveModalOpen) return;
+    let active = true;
+    Promise.all([db.notebooks.count(), db.pages.count(), db.folders.count()])
+      .then(([notebooksCount, pagesCount, foldersCount]) => {
+        if (active) {
+          setDriveLocalStats({ notebooksCount, pagesCount, foldersCount });
+        }
+      })
+      .catch(() => {
+        // ignore
+      });
+    return () => {
+      active = false;
+    };
+  }, [driveModalOpen]);
 
   const clearMergedPdf = useCallback(() => {
     if (mergedPdfUrlRef.current) {
@@ -1154,6 +1184,7 @@ export function NotebookScreen({
         setMoreMenuOpen(false);
         closePrintDialog();
         closeMergeModal();
+        setDriveModalOpen(false);
         setSelectionPopup(null);
         return;
       }
@@ -1333,6 +1364,57 @@ export function NotebookScreen({
     } catch (err) {
       console.error(err);
       showNotice('画像の読み込みに失敗しました');
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
+  // Googleドライブから取得したPDF・画像を現在ノートの指定位置へ挿入
+  const handleImportFilesFromDrive = async (
+    files: File[],
+    insertPosition: DriveInsertPosition,
+  ) => {
+    if (files.length === 0) return;
+    setBusyMessage('Google ドライブの資料をページへ変換しています…');
+    try {
+      const allExtracted: BackgroundPageImportInput[] = [];
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const isPdf =
+          f.type === 'application/pdf' ||
+          f.name.toLowerCase().endsWith('.pdf');
+        if (isPdf) {
+          const extracted = await convertPdfToPages(f, (curr, total) => {
+            setBusyMessage(
+              `変換中 (${i + 1}/${files.length}件目: ${curr} / ${total} ページ)…`,
+            );
+          });
+          allExtracted.push(...extracted);
+        } else if (f.type.startsWith('image/')) {
+          setBusyMessage(`画像を取り込み中 (${i + 1}/${files.length}件目)…`);
+          const loaded = await loadImageFileWithAspect(f);
+          allExtracted.push({
+            dataUrl: loaded.dataUrl,
+            aspectRatio: loaded.aspectRatio,
+          });
+        }
+      }
+
+      if (allExtracted.length > 0) {
+        const insertIdx =
+          insertPosition === 'start'
+            ? 0
+            : insertPosition === 'after_current'
+              ? Math.min(currentPageIndex + 1, pages.length)
+              : pages.length;
+        await handleAddBackgroundPages(allExtracted, insertIdx);
+        showNotice(
+          `Google ドライブから ${allExtracted.length} ページを挿入しました`,
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      showNotice('Google ドライブ資料の読み込みに失敗しました');
     } finally {
       setBusyMessage(null);
     }
@@ -2030,6 +2112,19 @@ export function NotebookScreen({
                     <FileImage className="w-4 h-4 text-emerald-500" />
                     <span>画像を読み込んで追加…</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAddPageMenuOpen(false);
+                      setDriveModalTab('import');
+                      setDriveModalOpen(true);
+                    }}
+                    className="w-full px-4 py-2.5 text-left flex items-center gap-2.5 text-sky-700 hover:bg-sky-50/70 font-semibold cursor-pointer"
+                  >
+                    <Cloud className="w-4 h-4 text-sky-600" />
+                    <span>Google ドライブから挿入…</span>
+                  </button>
                 </div>
               )}
 
@@ -2090,6 +2185,19 @@ export function NotebookScreen({
                   >
                     <Printer className="w-4 h-4 text-sky-600" />
                     <span>印刷 ／ PDF保存…</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMoreMenuOpen(false);
+                      setDriveModalTab('backup');
+                      setDriveModalOpen(true);
+                    }}
+                    className="w-full px-4 py-2.5 text-left flex items-center gap-2.5 text-sky-700 hover:bg-sky-50/70 font-semibold cursor-pointer"
+                  >
+                    <Cloud className="w-4 h-4 text-sky-600" />
+                    <span>Google ドライブ同期・バックアップ…</span>
                   </button>
 
                   <div className="my-1.5 border-t border-slate-100" />
@@ -2708,6 +2816,10 @@ export function NotebookScreen({
           clearMergedPdf();
           setMergeModalOpen(true);
         }}
+        onOpenDriveImport={() => {
+          setDriveModalTab('import');
+          setDriveModalOpen(true);
+        }}
         onExportSelectedPages={handleExportSelectedPages}
       />
 
@@ -3225,6 +3337,24 @@ export function NotebookScreen({
           </div>
         </div>
       )}
+
+      {/* Googleドライブ連携モーダル */}
+      <GoogleDriveModal
+        isOpen={driveModalOpen}
+        initialTab={driveModalTab}
+        importMode="insert_pages"
+        currentPageNumber={currentPageIndex + 1}
+        localStats={driveLocalStats}
+        onClose={() => setDriveModalOpen(false)}
+        onImportFiles={handleImportFilesFromDrive}
+        onDataRestored={({ notebooksCount, mode }) => {
+          showNotice(
+            mode === 'replace'
+              ? `Google ドライブから完全復元しました（${notebooksCount}冊）`
+              : `Google ドライブから統合復元しました（${notebooksCount}冊）`,
+          );
+        }}
+      />
     </div>
   );
 }

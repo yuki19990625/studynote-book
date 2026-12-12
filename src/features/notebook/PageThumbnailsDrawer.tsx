@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Check,
   CheckSquare,
+  Cloud,
   FileImage,
   FilePlus2,
   FileText,
@@ -48,6 +49,7 @@ interface PageThumbnailsDrawerProps {
   onMovePage: (index: number, delta: -1 | 1) => Promise<void>;
   onDeletePage: (pageId: string) => Promise<void>;
   onOpenMergePdfModal: () => void;
+  onOpenDriveImport: () => void;
   onExportSelectedPages: (pageIds: string[]) => void;
 }
 
@@ -62,6 +64,7 @@ export function PageThumbnailsDrawer({
   onMovePage,
   onDeletePage,
   onOpenMergePdfModal,
+  onOpenDriveImport,
   onExportSelectedPages,
 }: PageThumbnailsDrawerProps) {
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -271,6 +274,19 @@ export function PageThumbnailsDrawer({
             >
               <Layers className="w-3.5 h-3.5" />
               PDF結合…
+            </button>
+
+            <button
+              type="button"
+              disabled={!!busyText}
+              onClick={() => {
+                onClose();
+                onOpenDriveImport();
+              }}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-semibold cursor-pointer"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              Drive追加
             </button>
           </div>
         )}

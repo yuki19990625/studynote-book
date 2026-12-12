@@ -2,6 +2,7 @@ import {
   BookOpen,
   Check,
   ChevronRight,
+  Cloud,
   Download,
   FileImage,
   FileText,
@@ -43,6 +44,14 @@ import {
   convertPdfToPages,
   loadImageFileWithAspect,
 } from '../../utils/mediaLoader';
+import {
+  GoogleDriveModal,
+  type DriveModalTab,
+} from '../../components/GoogleDriveModal';
+import {
+  getStoredDriveSession,
+  type DriveSession,
+} from '../../utils/googleDrive';
 import {
   getPaperBackgroundStyle,
   isLandscapeSheet,
@@ -127,6 +136,13 @@ export function BookshelfScreen({
   // 処理中・通知ステータス
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  // Googleドライブ連携モーダル
+  const [driveModalOpen, setDriveModalOpen] = useState(false);
+  const [driveModalTab, setDriveModalTab] = useState<DriveModalTab>('import');
+  const [driveSignedIn, setDriveSignedIn] = useState<boolean>(() =>
+    Boolean(getStoredDriveSession()),
+  );
 
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -316,6 +332,71 @@ export function BookshelfScreen({
     }
   };
 
+  // Googleドライブから取得したPDF・画像を新規ノートとして作成
+  const handleImportFilesFromDrive = async (files: File[]) => {
+    if (files.length === 0) return;
+    setBusyMessage('Google ドライブの資料をノートへ変換しています…');
+    try {
+      const initialPages: Array<{
+        template: PaperTemplate;
+        backgroundDataUrl?: string;
+        backgroundAspectRatio?: number;
+        pdfTextItems?: Awaited<ReturnType<typeof convertPdfToPages>>[number]['textItems'];
+      }> = [];
+
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        const isPdf =
+          f.type === 'application/pdf' ||
+          f.name.toLowerCase().endsWith('.pdf');
+        if (isPdf) {
+          const pdfPages = await convertPdfToPages(f, (curr, total) => {
+            setBusyMessage(
+              `変換中 (${i + 1}/${files.length}件目: ${curr} / ${total} ページ)…`,
+            );
+          });
+          for (const p of pdfPages) {
+            initialPages.push({
+              template: 'blank',
+              backgroundDataUrl: p.dataUrl,
+              backgroundAspectRatio: p.aspectRatio,
+              pdfTextItems: p.textItems,
+            });
+          }
+        } else if (f.type.startsWith('image/')) {
+          setBusyMessage(`画像を取り込み中 (${i + 1}/${files.length}件目)…`);
+          const img = await loadImageFileWithAspect(f);
+          initialPages.push({
+            template: 'blank',
+            backgroundDataUrl: img.dataUrl,
+            backgroundAspectRatio: img.aspectRatio,
+          });
+        }
+      }
+
+      if (initialPages.length === 0) {
+        showToast('取り込み可能なページが見つかりませんでした。');
+        return;
+      }
+
+      const firstTitle =
+        files[0].name.replace(/\.[^.]+$/, '') || 'Googleドライブ資料';
+      const nb = await createNotebookWithPages({
+        title: firstTitle,
+        folderId: currentFolderId,
+        coverColor: '#3b82f6',
+        defaultTemplate: 'blank',
+        initialPages,
+      });
+      onOpenNotebook(nb.id);
+    } catch (err) {
+      console.error(err);
+      showToast('Google ドライブ資料の変換に失敗しました。');
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
   // 4. 新規フォルダ作成
   const handleCreateFolder = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -465,8 +546,25 @@ export function BookshelfScreen({
           )}
         </div>
 
-        {/* 右：設定メニュー（歯車アイコン：JSON書き出し／読み込みのみ） */}
-        <div className="relative shrink-0">
+        {/* 右：Googleドライブ連携＆設定メニュー */}
+        <div className="relative flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setSettingsMenuOpen(false);
+              setDriveModalTab('backup');
+              setDriveModalOpen(true);
+            }}
+            title="Google ドライブ連携（同期・資料取り込み）"
+            aria-label="Googleドライブ連携"
+            className="relative w-10 h-10 rounded-full hover:bg-slate-100 flex items-center justify-center text-sky-600 transition-colors cursor-pointer"
+          >
+            <Cloud className="w-5 h-5" />
+            {driveSignedIn && (
+              <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-white" />
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => setSettingsMenuOpen((v) => !v)}
@@ -477,7 +575,20 @@ export function BookshelfScreen({
           </button>
 
           {settingsMenuOpen && (
-            <div className="absolute right-0 mt-2 w-52 bg-white rounded-2xl shadow-xl border border-slate-200/90 py-1.5 z-50 text-sm">
+            <div className="absolute right-0 top-11 w-60 bg-white rounded-2xl shadow-xl border border-slate-200/90 py-1.5 z-50 text-sm">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setDriveModalTab('backup');
+                  setDriveModalOpen(true);
+                }}
+                className="w-full px-4 py-2.5 text-left flex items-center gap-2.5 text-sky-700 hover:bg-sky-50/70 font-semibold cursor-pointer"
+              >
+                <Cloud className="w-4 h-4 text-sky-600" />
+                <span>Google ドライブ同期・バックアップ…</span>
+              </button>
+              <div className="my-1 border-t border-slate-100" />
               <button
                 type="button"
                 onClick={() => void handleExportJson()}
@@ -632,6 +743,19 @@ export function BookshelfScreen({
                     >
                       <FileImage className="w-4 h-4 text-emerald-500" />
                       <span className="font-medium">画像を読み込む</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewMenuOpen(false);
+                        setDriveModalTab('import');
+                        setDriveModalOpen(true);
+                      }}
+                      className="w-full px-4 py-2.5 text-left flex items-center gap-3 text-sky-700 hover:bg-sky-50/70 cursor-pointer"
+                    >
+                      <Cloud className="w-4 h-4 text-sky-600" />
+                      <span className="font-semibold">Google ドライブから読み込む</span>
                     </button>
 
                     <div className="my-1 border-t border-slate-100" />
@@ -1218,6 +1342,31 @@ export function BookshelfScreen({
           </div>
         </div>
       )}
+      {/* モーダル6: Googleドライブ連携（ファイル取り込み ＆ 同期バックアップ） */}
+      <GoogleDriveModal
+        isOpen={driveModalOpen}
+        initialTab={driveModalTab}
+        importMode="create_notebook"
+        localStats={{
+          notebooksCount: notebooks.length,
+          pagesCount: pages.length,
+          foldersCount: folders.length,
+        }}
+        onClose={() => setDriveModalOpen(false)}
+        onImportFiles={async (files) => {
+          await handleImportFilesFromDrive(files);
+        }}
+        onDataRestored={({ notebooksCount, mode }) => {
+          showToast(
+            mode === 'replace'
+              ? `Google ドライブから完全復元しました（${notebooksCount}冊）`
+              : `Google ドライブから統合復元しました（${notebooksCount}冊）`,
+          );
+        }}
+        onSessionChange={(nextSession: DriveSession | null) =>
+          setDriveSignedIn(Boolean(nextSession))
+        }
+      />
     </div>
   );
 }

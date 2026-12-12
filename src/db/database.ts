@@ -192,13 +192,11 @@ export async function exportSimpleBackupJson(): Promise<string> {
   return JSON.stringify(payload, null, 2);
 }
 
-/**
- * JSON バックアップファイルを検証して読み込む（既存データと安全に統合・復元）
- */
-export async function importSimpleBackupJson(rawText: string): Promise<{
-  notebooksCount: number;
-  foldersCount: number;
-}> {
+function parseAndNormalizeSimpleBackupJson(rawText: string): {
+  folders: Folder[];
+  notebooks: Notebook[];
+  pages: NotebookPage[];
+} {
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
@@ -236,20 +234,70 @@ export async function importSimpleBackupJson(rawText: string): Promise<{
     return base;
   });
 
+  return {
+    folders,
+    notebooks: data.notebooks,
+    pages: normalizedPages,
+  };
+}
+
+/**
+ * JSON バックアップファイルを検証して読み込む（既存データと安全に統合・復元）
+ */
+export async function importSimpleBackupJson(rawText: string): Promise<{
+  notebooksCount: number;
+  foldersCount: number;
+}> {
+  const { folders, notebooks, pages } =
+    parseAndNormalizeSimpleBackupJson(rawText);
+
   await db.transaction(
     'rw',
     [db.folders, db.notebooks, db.pages],
     async () => {
       if (folders.length > 0) await db.folders.bulkPut(folders);
-      if (data.notebooks.length > 0) await db.notebooks.bulkPut(data.notebooks);
-      if (normalizedPages.length > 0)
-        await db.pages.bulkPut(normalizedPages);
+      if (notebooks.length > 0) await db.notebooks.bulkPut(notebooks);
+      if (pages.length > 0) await db.pages.bulkPut(pages);
     },
   );
 
   localStorage.setItem('studynote_good_seeded_v5', 'true');
   return {
-    notebooksCount: data.notebooks.length,
+    notebooksCount: notebooks.length,
     foldersCount: folders.length,
+  };
+}
+
+/**
+ * JSON バックアップファイルでローカルデータを完全に置き換える（端末間の削除同期を含む復元）
+ */
+export async function replaceAllWithSimpleBackupJson(rawText: string): Promise<{
+  notebooksCount: number;
+  foldersCount: number;
+  pagesCount: number;
+}> {
+  const { folders, notebooks, pages } =
+    parseAndNormalizeSimpleBackupJson(rawText);
+
+  await db.transaction(
+    'rw',
+    [db.folders, db.notebooks, db.pages],
+    async () => {
+      await Promise.all([
+        db.folders.clear(),
+        db.notebooks.clear(),
+        db.pages.clear(),
+      ]);
+      if (folders.length > 0) await db.folders.bulkPut(folders);
+      if (notebooks.length > 0) await db.notebooks.bulkPut(notebooks);
+      if (pages.length > 0) await db.pages.bulkPut(pages);
+    },
+  );
+
+  localStorage.setItem('studynote_good_seeded_v5', 'true');
+  return {
+    notebooksCount: notebooks.length,
+    foldersCount: folders.length,
+    pagesCount: pages.length,
   };
 }
